@@ -23,19 +23,16 @@ import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.exception.InvalidDisconnectPacketSend;
 import com.github.retrooper.packetevents.exception.PacketProcessException;
 import com.github.retrooper.packetevents.protocol.ConnectionState;
-import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.util.ExceptionUtil;
 import com.github.retrooper.packetevents.util.PacketEventsImplHelper;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDisconnect;
-import io.github.retrooper.packetevents.injector.connection.ServerConnectionInitializer;
+import io.github.retrooper.packetevents.injector.SpigotChannelInjector.PreViaState;
+import io.github.retrooper.packetevents.injector.connection.PacketHandlerRelocation;
 import io.github.retrooper.packetevents.util.SpigotReflectionUtil;
 import io.github.retrooper.packetevents.util.folia.FoliaScheduler;
-import io.github.retrooper.packetevents.util.viaversion.CustomPipelineUtil;
-import io.github.retrooper.packetevents.util.viaversion.ViaVersionUtil;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
-import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
@@ -48,13 +45,11 @@ import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayDeque;
-import java.util.List;
 import java.util.Queue;
 
 @ApiStatus.Internal
 public class PacketEventsEncoder extends ChannelOutboundHandlerAdapter {
 
-    public static final Object COMPRESSION_ENABLED_EVENT = paperCompressionEnabledEvent();
     private static final boolean NETTY_4_1_0;
 
     static {
@@ -71,26 +66,28 @@ public class PacketEventsEncoder extends ChannelOutboundHandlerAdapter {
 
     public User user;
     public Player player;
-    public boolean handleCompression;
-    public boolean handledCompression = COMPRESSION_ENABLED_EVENT != null;
+    public PreViaState preVia;
+
+    public boolean relocateOnCompression;
+    public boolean compressionHandled = PacketHandlerRelocation.COMPRESSION_ENABLED_EVENT != null;
     private ChannelPromise promise;
 
     private final Queue<QueuedMessage> queuedMessages = new ArrayDeque<>();
     private boolean hold = false;
-    private boolean preVia;
 
-    public PacketEventsEncoder(User user, boolean preVia) {
+    public PacketEventsEncoder(User user, PreViaState preVia) {
         this.user = user;
         this.preVia = preVia;
     }
 
-    public PacketEventsEncoder(ChannelHandler encoder) {
-        user = ((PacketEventsEncoder) encoder).user;
-        player = ((PacketEventsEncoder) encoder).player;
-        handleCompression = ((PacketEventsEncoder) encoder).handleCompression;
-        handledCompression = ((PacketEventsEncoder) encoder).handledCompression;
-        promise = ((PacketEventsEncoder) encoder).promise;
-        preVia = ((PacketEventsEncoder) encoder).preVia;
+    public PacketEventsEncoder(PacketEventsEncoder encoder) {
+        this.user = encoder.user;
+        this.player = encoder.player;
+        this.relocateOnCompression = encoder.relocateOnCompression;
+        this.compressionHandled = encoder.compressionHandled;
+        this.promise = encoder.promise;
+        this.hold = encoder.hold;
+        this.preVia = encoder.preVia;
     }
 
     public void setHold(Channel ch, boolean hold) throws Exception {
@@ -108,8 +105,12 @@ public class PacketEventsEncoder extends ChannelOutboundHandlerAdapter {
         }
     }
 
-    private @Nullable PacketSendEvent handleClientBoundPacket(Channel channel, User user, Object player, ByteBuf buffer, ChannelPromise promise, boolean preVia) throws Exception {
-        PacketSendEvent packetSendEvent = PacketEventsImplHelper.handleClientBoundPacket(channel, user, player, buffer, !preVia);
+    private @Nullable PacketSendEvent handleClientBoundPacket(
+            Channel channel, User user, Object player, ByteBuf buffer, boolean autoProtocolTranslation,
+            ConnectionState connectionState, boolean clientListeners, ChannelPromise promise
+    ) throws Exception {
+        PacketSendEvent packetSendEvent = PacketEventsImplHelper.handleClientBoundPacket(
+                channel, user, player, buffer, autoProtocolTranslation, connectionState, clientListeners);
         if (packetSendEvent != null && packetSendEvent.hasTasksAfterSend()) {
             promise.addListener((p) -> {
                 for (Runnable task : packetSendEvent.getTasksAfterSend()) {
@@ -140,22 +141,33 @@ public class PacketEventsEncoder extends ChannelOutboundHandlerAdapter {
         this.promise = promise;
 
         if (msg instanceof ByteBuf) {
-            boolean needsRecompression = !this.handledCompression && this.handleCompression && this.handleCompression(ctx, (ByteBuf) msg);
-            this.handleClientBoundPacket(ctx.channel(), this.user, this.player, (ByteBuf) msg, this.promise, preVia);
+            boolean needsRecompression = this.maybeRelocateForCompression(ctx, (ByteBuf) msg);
+            ConnectionState connectionState = this.preVia == PreViaState.PRE_VIA ? this.user.getClientEncoderState() : this.user.getEncoderState();
+            this.handleClientBoundPacket(ctx.channel(), this.user, this.player, (ByteBuf) msg,
+                    this.preVia != PreViaState.PRE_VIA, connectionState, this.preVia == PreViaState.PRE_VIA, this.promise);
 
-            // We still call preVia listeners if ViaVersion is not available
-            if (!preVia && PacketEvents.getAPI().getSettings().isPreViaInjection() && !ViaVersionUtil.isAvailable())
-                handleClientBoundPacket(ctx.channel(), user, player, (ByteBuf) msg, this.promise, !preVia);
-
-            // check if the packet got cancelled
+            // check if the packet got canceled
             if (!((ByteBuf) msg).isReadable()) {
                 ReferenceCountUtil.release(msg);
                 promise.trySuccess(); // TODO how to properly handle this?
                 return; // abort handling
             }
 
+            // no viaversion present, still call fallback handlers
+            if (this.preVia == PreViaState.FALLBACK) {
+                this.handleClientBoundPacket(ctx.channel(), this.user, this.player, (ByteBuf) msg,
+                        false, this.user.getClientEncoderState(), true, this.promise);
+
+                // check if the packet got canceled by a client-versioned listener
+                if (!((ByteBuf) msg).isReadable()) {
+                    ReferenceCountUtil.release(msg);
+                    promise.trySuccess();
+                    return;
+                }
+            }
+
             if (needsRecompression) {
-                this.compress(ctx, (ByteBuf) msg);
+                PacketHandlerRelocation.compressBuffer(ctx, (ByteBuf) msg);
             }
         }
 
@@ -183,10 +195,8 @@ public class PacketEventsEncoder extends ChannelOutboundHandlerAdapter {
         }
 
         boolean didWeCauseThis = ExceptionUtil.isException(cause, PacketProcessException.class);
-        ConnectionState encoderState = user == null ? null
-                : (preVia ? user.getPreViaEncoderState() : user.getPostViaEncoderState());
         if (didWeCauseThis
-                && (user == null || encoderState != ConnectionState.HANDSHAKING)) {
+                && (user == null || user.getEncoderState() != ConnectionState.HANDSHAKING)) {
             if (!SpigotReflectionUtil.isMinecraftServerInstanceDebugging()) {
                 if (PacketEvents.getAPI().getSettings().isFullStackTraceEnabled()) {
                     cause.printStackTrace();
@@ -217,65 +227,14 @@ public class PacketEventsEncoder extends ChannelOutboundHandlerAdapter {
         super.exceptionCaught(ctx, cause);
     }
 
-    private static Object paperCompressionEnabledEvent() {
-        try {
-            final Class<?> eventClass = Class.forName("io.papermc.paper.network.ConnectionEvent");
-            return eventClass.getDeclaredField("COMPRESSION_THRESHOLD_SET").get(null);
-        } catch (final ReflectiveOperationException e) {
-            return null;
+    private boolean maybeRelocateForCompression(ChannelHandlerContext ctx, ByteBuf buffer) throws InvocationTargetException {
+        if (this.compressionHandled || !this.relocateOnCompression
+                || !PacketHandlerRelocation.isCompressionEnabled(ctx.pipeline())) {
+            return false;
         }
-    }
-
-    private void compress(ChannelHandlerContext ctx, ByteBuf input) throws InvocationTargetException {
-        ChannelHandler compressor = ctx.pipeline().get("compress");
-        ByteBuf temp = ctx.alloc().buffer();
-        try {
-            if (compressor != null) {
-                CustomPipelineUtil.callEncode(compressor, ctx, input, temp);
-            }
-        } finally {
-            input.clear().writeBytes(temp);
-            temp.release();
-        }
-    }
-
-    private void decompress(ChannelHandlerContext ctx, ByteBuf input, ByteBuf output) throws InvocationTargetException {
-        ChannelHandler decompressor = ctx.pipeline().get("decompress");
-        if (decompressor != null) {
-            ByteBuf temp = (ByteBuf) CustomPipelineUtil.callDecode(decompressor, ctx, input).get(0);
-            try {
-                output.clear().writeBytes(temp);
-            } finally {
-                temp.release();
-            }
-        }
-    }
-
-    private boolean handleCompression(ChannelHandlerContext ctx, ByteBuf buffer) throws InvocationTargetException {
-        List<String> handlerNames = ctx.pipeline().names();
-        int compressIndex = handlerNames.indexOf("compress");
-        if (compressIndex == -1) return false;
-        handledCompression = true;
-        int peEncoderIndex = ctx.pipeline().names().indexOf((preVia ? "pre-" : "") + PacketEvents.ENCODER_NAME);
-        if (peEncoderIndex == -1) return false;
-
-        if (compressIndex <= peEncoderIndex) return false; // We are fine, no need to relocate
-
-        //We are ahead of the decompression handler (they are added dynamically) so let us relocate.
-        //But first we need to compress the data and re-compress it after we do all our processing to avoid issues
-
-        boolean decompress = false;
-
-        // We don't need to handle decompression if the client is 1.7 or older
-        if (!preVia ||
-            !user.getClientVersion().isOlderThanOrEquals(ClientVersion.V_1_7_10)) {
-            decompress(ctx, buffer, buffer);
-            decompress = true;
-        }
-
-        //Let us relocate and no longer deal with compression.
-        ServerConnectionInitializer.relocateHandlers(ctx.channel(), user, preVia, false);
-        return decompress;
+        this.compressionHandled = true;
+        return PacketHandlerRelocation.relocateForCompression(
+                ctx, this.user, PacketHandlerRelocation.slotOf(this.preVia), buffer);
     }
 
     private static final class QueuedMessage {

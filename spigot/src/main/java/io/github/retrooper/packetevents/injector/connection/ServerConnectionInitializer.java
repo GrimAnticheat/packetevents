@@ -19,37 +19,43 @@
 package io.github.retrooper.packetevents.injector.connection;
 
 import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.PacketEventsAPI;
 import com.github.retrooper.packetevents.event.UserConnectEvent;
-import com.github.retrooper.packetevents.netty.channel.ChannelHelper;
 import com.github.retrooper.packetevents.protocol.ConnectionState;
 import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.protocol.player.UserProfile;
 import com.github.retrooper.packetevents.util.FakeChannelUtil;
 import com.github.retrooper.packetevents.util.PacketEventsImplHelper;
-import io.github.retrooper.packetevents.injector.handlers.PacketEventsDecoder;
-import io.github.retrooper.packetevents.injector.handlers.PacketEventsEncoder;
-import io.github.retrooper.packetevents.util.viaversion.ViaVersionUtil;
+import io.github.retrooper.packetevents.injector.SpigotChannelInjector;
+import io.github.retrooper.packetevents.injector.connection.PacketHandlerRelocation.Slot;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
-import io.netty.channel.ChannelHandler;
+import org.jetbrains.annotations.ApiStatus;
+import org.jspecify.annotations.NullMarked;
 
-import java.util.List;
-import java.util.NoSuchElementException;
+@NullMarked
+@ApiStatus.Internal
+public final class ServerConnectionInitializer {
 
+    private ServerConnectionInitializer() {
+    }
 
-public class ServerConnectionInitializer {
+    @Deprecated
+    public static void initChannel(Object ch, ConnectionState state) {
+        initChannel((Channel) ch, state);
+    }
 
-    public static void initChannel(Object ch, ConnectionState connectionState) {
-        Channel channel = (Channel) ch;
+    public static void initChannel(Channel channel, ConnectionState state) {
         if (FakeChannelUtil.isFakeChannel(channel)) {
             return;
         }
-        User user = new User(channel, connectionState, null, new UserProfile(null, null));
+        User user = new User(channel, state, null, new UserProfile(null, null));
 
-        if (connectionState == ConnectionState.PLAY) {
+        PacketEventsAPI<?> packetevents = PacketEvents.getAPI();
+        if (state == ConnectionState.PLAY) {
             // Player connected before ViaVersion init, therefore the player is server version (mostly true except 1.7 servers)
-            user.setClientVersion(PacketEvents.getAPI().getServerManager().getVersion().toClientVersion());
-            PacketEvents.getAPI().getLogManager().warn("Late injection detected, we missed packets so some functionality may break!");
+            user.setClientVersion(packetevents.getServerManager().getVersion().toClientVersion());
+            packetevents.getLogManager().warn("Late injection detected for " + user.getUUID() + ", we missed packets so some functionality may break!");
         }
 
         synchronized (channel) {
@@ -60,154 +66,45 @@ public class ServerConnectionInitializer {
              * We can, of course, wait for them to be handled, but this complexes the algorithm.
              * Taken the above into account, here we just drop all unhandled connections.
              */
-            if (channel.pipeline().get("splitter") == null) {
+            if (channel.pipeline().get(PacketHandlerRelocation.SPLITTER_NAME) == null) {
                 channel.close();
                 return;
             }
 
             UserConnectEvent connectEvent = new UserConnectEvent(user);
-            PacketEvents.getAPI().getEventManager().callEvent(connectEvent);
+            packetevents.getEventManager().callEvent(connectEvent);
             if (connectEvent.isCancelled()) {
                 channel.unsafe().closeForcibly();
                 return;
             }
 
-            relocateHandlers(channel, user, false, false);
-            if (PacketEvents.getAPI().getSettings().isPreViaInjection() && ViaVersionUtil.isAvailable()) relocateHandlers(channel, user, true, false);
+            SpigotChannelInjector injector = (SpigotChannelInjector) packetevents.getInjector();
+            if (injector.isPreViaVersionActivated()) {
+                PacketHandlerRelocation.inject(channel, user, Slot.PRE_VIA);
+            }
+            PacketHandlerRelocation.inject(channel, user, Slot.NORMAL);
 
+            packetevents.getProtocolManager().setUser(channel, user);
+            // Register the user before the close listener: if the channel is already closed, the listener runs
+            // immediately and must find the user, or the entry stays in the user map forever.
             channel.closeFuture().addListener((ChannelFutureListener) future -> PacketEventsImplHelper.handleDisconnection(user.getChannel(), user.getUUID()));
-            PacketEvents.getAPI().getProtocolManager().setUser(channel, user);
         }
     }
 
     public static void destroyHandlers(Object ch) {
         Channel channel = (Channel) ch;
-        if (channel.pipeline().get(PacketEvents.DECODER_NAME) != null) {
-            channel.pipeline().remove(PacketEvents.DECODER_NAME);
+        removeHandler(channel, Slot.NORMAL.decoderName(), "decoder");
+        removeHandler(channel, Slot.NORMAL.encoderName(), "encoder");
+        // Only injected when client-versioned listeners were registered, so silently ignore absence.
+        PacketHandlerRelocation.remove(channel, Slot.PRE_VIA);
+    }
+
+    private static void removeHandler(Channel channel, String handlerName, String description) {
+        if (channel.pipeline().get(handlerName) != null) {
+            channel.pipeline().remove(handlerName);
         } else {
-            PacketEvents.getAPI().getLogManager().warn("Could not find decoder handler in channel pipeline!");
+            PacketEvents.getAPI().getLogManager().warn(
+                    "Could not find " + description + " handler in channel pipeline!");
         }
-
-        if (channel.pipeline().get(PacketEvents.ENCODER_NAME) != null) {
-            channel.pipeline().remove(PacketEvents.ENCODER_NAME);
-        } else {
-            PacketEvents.getAPI().getLogManager().warn("Could not find encoder handler in channel pipeline!");
-        }
-    }
-
-    public static void relocateHandlers(Channel ctx, User user, boolean preVia, boolean force) {
-        try {
-            if (PacketEvents.getAPI().getSettings().isDebugEnabled())
-                PacketEvents.getAPI().getLogManager().debug("Pre relocate, preVia: " + preVia + ", " + ChannelHelper.pipelineHandlerNamesAsString(ctx));
-
-            String encoderName = preVia ? "pre-" + PacketEvents.ENCODER_NAME : PacketEvents.ENCODER_NAME;
-            String decoderName = preVia ? "pre-" + PacketEvents.DECODER_NAME : PacketEvents.DECODER_NAME;
-
-            // Determine where we WANT to be.
-            String targetDecoderName;
-            String targetEncoderName;
-
-            if (preVia) {
-                targetEncoderName = "via-encoder";
-                targetDecoderName = "via-decoder";
-            } else {
-                targetDecoderName = ctx.pipeline().names().contains("inbound_config") ? "inbound_config" : "decoder";
-                targetEncoderName = ctx.pipeline().names().contains("outbound_config") ? "outbound_config" : "encoder";
-            }
-
-            // If we are forced (by the event), we check if we actually NEED to move.
-            // If we are already correctly positioned in the pipeline list, exit to avoid
-            // an infinite relocate loop.
-            //
-            // Both passes also have to sit AFTER the compression handlers (compress /
-            // decompress) in pipeline-list order. Outbound executes tail→head, so being
-            // later in the list means PE runs before compress does and reads raw bytes.
-            // The compression handlers are added lazily once the compression-threshold
-            // packet arrives — if they land between PE and the vanilla codec, the next
-            // outbound write reads already-compressed bytes as the next packet ID and
-            // throws a garbage-VarInt PacketProcessException. Absent compression handlers
-            // are no-constraint so first-time injection is unchanged.
-            if (force) {
-                boolean decoderGood = isAlreadyBefore(ctx, decoderName, targetDecoderName)
-                        && isAlreadyAfter(ctx, decoderName, "decompress");
-                boolean encoderGood = isAlreadyBefore(ctx, encoderName, targetEncoderName)
-                        && isAlreadyAfter(ctx, encoderName, "compress");
-
-                if (decoderGood && encoderGood) {
-                    // We are already in the correct spot relative to Via/Vanilla/compression.
-                    // Do not touch the pipeline.
-                    return;
-                }
-            }
-
-            PacketEventsDecoder existingDecoder = (PacketEventsDecoder) ctx.pipeline().get(decoderName);
-            ChannelHandler encoder;
-            PacketEventsDecoder decoder;
-
-            if (existingDecoder != null) {
-                if (existingDecoder.hasBeenRelocated && !force) return;
-                existingDecoder.hasBeenRelocated = true;
-
-                decoder = new PacketEventsDecoder((PacketEventsDecoder) ctx.pipeline().remove(decoderName));
-                encoder = new PacketEventsEncoder(ctx.pipeline().remove(encoderName));
-            } else {
-                encoder = new PacketEventsEncoder(user, preVia);
-                decoder = new PacketEventsDecoder(user, preVia);
-            }
-
-            if (PacketEvents.getAPI().getSettings().isDebugEnabled())
-                PacketEvents.getAPI().getLogManager().debug("After remove, preVia: " + preVia + ", " + ChannelHelper.pipelineHandlerNamesAsString(ctx));
-
-            if (preVia) {
-                ctx.pipeline()
-                        .addBefore("via-encoder", encoderName, encoder)
-                        .addBefore("via-decoder", decoderName, decoder);
-            } else {
-                ctx.pipeline()
-                        .addBefore(targetDecoderName, decoderName, decoder)
-                        .addBefore(targetEncoderName, encoderName, encoder);
-            }
-
-            if (PacketEvents.getAPI().getSettings().isDebugEnabled())
-                PacketEvents.getAPI().getLogManager().debug("After add, preVia: " + preVia + ", " + ChannelHelper.pipelineHandlerNamesAsString(ctx));
-        } catch (NoSuchElementException ex) {
-            String handlers = ChannelHelper.pipelineHandlerNamesAsString(ctx);
-            throw new IllegalStateException("PacketEvents failed to add a decoder to the netty pipeline. Pipeline handlers: " + handlers, ex);
-        }
-    }
-
-    /**
-     * Checks if 'myHandler' exists and is currently at a lower index than 'targetHandler'.
-     * If 'targetHandler' isn't in the pipeline this returns true (no constraint to satisfy).
-     */
-    private static boolean isAlreadyBefore(Channel ctx, String myHandler, String targetHandler) {
-        List<String> names = ctx.pipeline().names();
-        int myIndex = names.indexOf(myHandler);
-        int targetIndex = names.indexOf(targetHandler);
-
-        // If we aren't in the pipeline, we aren't before anything. We need to be added.
-        if (myIndex == -1) return false;
-
-        // Target absent: nothing to fight, leave us where we are.
-        if (targetIndex == -1) return true;
-
-        return myIndex < targetIndex;
-    }
-
-    /**
-     * Checks if 'myHandler' exists and is currently at a higher index than 'targetHandler'.
-     * Used to gate against a handler that should run before us in outbound order (e.g.
-     * compress); higher list index = earlier in outbound execution. If 'targetHandler' isn't
-     * in the pipeline this returns true (no constraint to satisfy).
-     */
-    private static boolean isAlreadyAfter(Channel ctx, String myHandler, String targetHandler) {
-        List<String> names = ctx.pipeline().names();
-        int myIndex = names.indexOf(myHandler);
-        int targetIndex = names.indexOf(targetHandler);
-
-        if (myIndex == -1) return false;
-        if (targetIndex == -1) return true;
-
-        return myIndex > targetIndex;
     }
 }

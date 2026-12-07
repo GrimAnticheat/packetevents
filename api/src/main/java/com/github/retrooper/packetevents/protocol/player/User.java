@@ -181,6 +181,26 @@ public class User implements IRegistryHolder {
         this.setPostViaEncoderState(encoderState);
     }
 
+    /** Client-protocol state used by handlers before version translation. */
+    public ConnectionState getClientDecoderState() {
+        return getPreViaDecoderState();
+    }
+
+    /** Client-protocol state used by handlers before version translation. */
+    public ConnectionState getClientEncoderState() {
+        return getPreViaEncoderState();
+    }
+
+    @ApiStatus.Internal
+    public void setClientDecoderState(ConnectionState state) {
+        setPreViaDecoderState(state);
+    }
+
+    @ApiStatus.Internal
+    public void setClientEncoderState(ConnectionState state) {
+        setPreViaEncoderState(state);
+    }
+
     public ConnectionState getPostViaDecoderState() {
         return this.decoderState;
     }
