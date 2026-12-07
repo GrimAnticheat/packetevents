@@ -19,7 +19,6 @@
 package io.github.retrooper.packetevents.injector.connection;
 
 import com.github.retrooper.packetevents.PacketEvents;
-import com.github.retrooper.packetevents.injector.ChannelInjector;
 import com.github.retrooper.packetevents.netty.channel.ChannelHelper;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.player.User;
@@ -66,7 +65,14 @@ public final class PacketHandlerRelocation {
     }
 
     public static void inject(Channel channel, User user, Slot slot) {
-        inject(channel, user, slot, stateFor(slot));
+        PacketEventsDecoder decoder = (PacketEventsDecoder) channel.pipeline().get(slot.decoderName());
+        if (decoder != null) {
+            inject(channel, user, slot, decoder.preVia);
+        } else if (slot == Slot.PRE_VIA) {
+            inject(channel, user, slot, PreViaState.PRE_VIA);
+        } else {
+            ((SpigotChannelInjector) PacketEvents.getAPI().getInjector()).injectHandlers(channel, user);
+        }
     }
 
     public static void inject(Channel channel, User user, Slot slot, PreViaState state) {
@@ -106,6 +112,13 @@ public final class PacketHandlerRelocation {
             }
             encoder = new PacketEventsEncoder(user, state);
             decoder = new PacketEventsDecoder(user, state);
+            if (slot == Slot.PRE_VIA) {
+                PacketEventsDecoder normal = (PacketEventsDecoder) pipeline.get(Slot.NORMAL.decoderName());
+                if (normal != null) {
+                    decoder.player = normal.player;
+                    encoder.player = normal.player;
+                }
+            }
         }
 
         encoder.preVia = state;
@@ -150,7 +163,7 @@ public final class PacketHandlerRelocation {
 
     public static void handleCompressionEnabledEvent(Channel channel, User user, Slot slot) {
         inject(channel, user, slot);
-        if (slot == Slot.NORMAL && isPreViaActivated()) {
+        if (slot == Slot.NORMAL && channel.pipeline().get(Slot.PRE_VIA.decoderName()) != null) {
             // ViaVersion repositions its own handlers while this event is being dispatched.
             // Move our client-versioned handlers afterward, once Via's handlers are final.
             scheduleInjection(channel, user, Slot.PRE_VIA);
@@ -207,16 +220,6 @@ public final class PacketHandlerRelocation {
         }
     }
 
-    private static PreViaState stateFor(Slot slot) {
-        if (slot == Slot.PRE_VIA) {
-            return PreViaState.PRE_VIA;
-        }
-        return PacketEvents.getAPI().getEventManager().hasClientVersionedListeners()
-                && !ViaVersionUtil.isAvailable()
-                ? PreViaState.FALLBACK
-                : PreViaState.NORMAL;
-    }
-
     private static boolean isCorrectlyPlaced(ChannelPipeline pipeline, Slot slot) {
         List<String> handlers = pipeline.names();
         String decoderName = slot.decoderName();
@@ -270,7 +273,7 @@ public final class PacketHandlerRelocation {
 
     private static void scheduleInjection(Channel channel, User user, Slot slot) {
         channel.eventLoop().execute(() -> {
-            if (!channel.isActive()) {
+            if (!channel.isActive() || channel.pipeline().get(slot.decoderName()) == null) {
                 return;
             }
             try {
@@ -281,12 +284,6 @@ public final class PacketHandlerRelocation {
                         exception);
             }
         });
-    }
-
-    private static boolean isPreViaActivated() {
-        ChannelInjector injector = PacketEvents.getAPI().getInjector();
-        return injector instanceof SpigotChannelInjector
-                && ((SpigotChannelInjector) injector).isPreViaVersionActivated();
     }
 
     private static @Nullable Object findCompressionEnabledEvent() {

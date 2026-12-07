@@ -47,6 +47,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class ClientVersionedDispatchTest extends BaseDummyAPITest {
     private abstract static class Recorder extends PacketListenerAbstract {
@@ -92,6 +93,14 @@ class ClientVersionedDispatchTest extends BaseDummyAPITest {
             assertEquals(PacketType.Play.Client.HELD_ITEM_CHANGE, event.getPacketType());
             assertEquals(ConnectionState.PLAY, event.getConnectionState());
             assertEquals(clientVersion, event.getServerVersion().toClientVersion());
+            ProtocolPacketEvent clone = event.clone();
+            try {
+                assertEquals(event.getClass(), clone.getClass());
+                assertEquals(ConnectionState.PLAY, clone.getConnectionState());
+                assertFalse(clone.isAutoProtocolTranslation());
+            } finally {
+                clone.cleanUp();
+            }
             Collections.sort(calls);
             assertEquals(Arrays.asList("client", "legacy"), calls);
 
@@ -106,6 +115,7 @@ class ClientVersionedDispatchTest extends BaseDummyAPITest {
             assertEquals(Collections.singletonList("server"), calls);
         } finally {
             manager.unregisterListeners(listeners);
+            assertFalse(manager.hasClientVersionedListeners());
             buffer.release();
             channel.finishAndReleaseAll();
         }

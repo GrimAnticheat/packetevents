@@ -140,6 +140,19 @@ public abstract class ProtocolPacketEvent extends PacketEvent implements PlayerE
         this.cloned = true;
     }
 
+    protected ProtocolPacketEvent(ProtocolPacketEvent original) {
+        this.channel = original.channel;
+        this.user = original.user;
+        this.player = original.player;
+        this.serverVersion = original.serverVersion;
+        this.packetID = original.packetID;
+        this.packetType = original.packetType;
+        this.connectionState = original.connectionState;
+        this.autoProtocolTranslation = original.autoProtocolTranslation;
+        this.byteBuf = ByteBufHelper.retainedDuplicate(original.byteBuf);
+        this.cloned = true;
+    }
+
     public void markForReEncode(boolean needsReEncode) {
         this.needsReEncode = needsReEncode;
     }

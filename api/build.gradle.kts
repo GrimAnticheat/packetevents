@@ -47,9 +47,11 @@ dependencies {
     testImplementation(testlibs.paper.api)
     testImplementation(testlibs.slf4j)
     testImplementation(testlibs.bundles.junit)
+    testImplementation(testlibs.mockito)
     testImplementation(libs.netty)
     testImplementation(libs.classgraph)
     testImplementation(project(":spigot"))
+    testImplementation(project(":fabric-common"))
     testImplementation("org.junit.jupiter:junit-jupiter-api:5.11.2")
     testImplementation("org.junit.jupiter:junit-jupiter-params:5.11.2")
 }

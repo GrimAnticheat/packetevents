@@ -44,6 +44,8 @@ import static com.github.retrooper.packetevents.PacketEvents.DECODER_NAME;
 import static com.github.retrooper.packetevents.PacketEvents.ENCODER_NAME;
 
 public class SpongeChannelInjector implements ChannelInjector {
+
+    private static final String[] HANDLER_PREFIXES = {"", "pre-"};
     //Channels that process connecting clients.
     public final Set<Channel> injectedConnectionChannels = new HashSet<>();
     public List<Object> networkManagers;
@@ -189,14 +191,16 @@ public class SpongeChannelInjector implements ChannelInjector {
 
     @Override
     public void updateUser(Object channel, User user) {
-        PacketEventsEncoder encoder = getEncoder((Channel) channel);
-        if (encoder != null) {
-            encoder.user = user;
-        }
-
-        PacketEventsDecoder decoder = getDecoder((Channel) channel);
-        if (decoder != null) {
-            decoder.user = user;
+        ChannelPipeline pipeline = ((Channel) channel).pipeline();
+        for (String prefix : HANDLER_PREFIXES) {
+            PacketEventsEncoder encoder = (PacketEventsEncoder) pipeline.get(prefix + ENCODER_NAME);
+            if (encoder != null) {
+                encoder.user = user;
+            }
+            PacketEventsDecoder decoder = (PacketEventsDecoder) pipeline.get(prefix + DECODER_NAME);
+            if (decoder != null) {
+                decoder.user = user;
+            }
         }
     }
 
@@ -205,25 +209,27 @@ public class SpongeChannelInjector implements ChannelInjector {
         if (ch == null) return false;
         Channel channel = (Channel) ch;
         PacketEventsEncoder encoder = getEncoder(channel);
-        if (encoder.player != null) return true;
+        if (encoder != null && encoder.player != null) return true;
 
         PacketEventsDecoder decoder = getDecoder(channel);
-        return decoder.player != null;
+        return decoder != null && decoder.player != null;
     }
 
     @Override
     public void setPlayer(Object channel, Object player) {
-        final ServerPlayer spongePlayer = (ServerPlayer) player;
-        PacketEventsEncoder encoder = getEncoder((Channel) channel);
-        if (encoder != null) {
-            encoder.player = spongePlayer.uniqueId();
-        }
-
-        PacketEventsDecoder decoder = getDecoder((Channel) channel);
-        if (decoder != null) {
-            decoder.player = spongePlayer.uniqueId();
-            decoder.user.getProfile().setName(spongePlayer.name());
-            decoder.user.getProfile().setUUID(spongePlayer.uniqueId());
+        ChannelPipeline pipeline = ((Channel) channel).pipeline();
+        ServerPlayer spongePlayer = (ServerPlayer) player;
+        for (String prefix : HANDLER_PREFIXES) {
+            PacketEventsEncoder encoder = (PacketEventsEncoder) pipeline.get(prefix + ENCODER_NAME);
+            if (encoder != null) {
+                encoder.player = spongePlayer.uniqueId();
+            }
+            PacketEventsDecoder decoder = (PacketEventsDecoder) pipeline.get(prefix + DECODER_NAME);
+            if (decoder != null) {
+                decoder.player = spongePlayer.uniqueId();
+                decoder.user.getProfile().setName(spongePlayer.name());
+                decoder.user.getProfile().setUUID(spongePlayer.uniqueId());
+            }
         }
     }
 

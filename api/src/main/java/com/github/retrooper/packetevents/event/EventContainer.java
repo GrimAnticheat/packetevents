@@ -158,7 +158,7 @@ public class EventContainer {
     }
 
     public boolean isEmpty() {
-        return this.listenersMap.isEmpty();
+        return this.listeners.length == 0;
     }
 
     @ApiStatus.Internal

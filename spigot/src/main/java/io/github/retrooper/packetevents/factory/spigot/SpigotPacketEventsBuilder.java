@@ -49,7 +49,6 @@ import io.github.retrooper.packetevents.util.SpigotReflectionUtil;
 import io.github.retrooper.packetevents.util.folia.FoliaScheduler;
 import io.github.retrooper.packetevents.util.protocolsupport.ProtocolSupportUtil;
 import io.github.retrooper.packetevents.util.viaversion.CustomPipelineUtil;
-import io.github.retrooper.packetevents.util.viaversion.ViaVersionUtil;
 import org.bstats.bukkit.Metrics;
 import org.bstats.charts.SimplePie;
 import org.bukkit.Bukkit;
@@ -250,6 +249,8 @@ public class SpigotPacketEventsBuilder {
                         FoliaScheduler.runTaskOnInit(plugin, lateBindTask);
                     }
 
+                    ((BukkitEventManager) this.getEventManager()).refreshClientRouting();
+
                     // Let people override this, at their own risk
                     if (!"true".equalsIgnoreCase(System.getenv("PE_IGNORE_INCOMPATIBILITY"))) {
                         checkCompatibility();
@@ -267,8 +268,6 @@ public class SpigotPacketEventsBuilder {
             }
 
             private void checkCompatibility() {
-                // PacketEvents is now enabled, we can now check
-                ViaVersionUtil.checkIfViaIsPresent();
                 ProtocolSupportUtil.isAvailable(); // load
                 //If ViaVersion is present, it must be 4.5.0 or higher
                 Plugin viaPlugin = Bukkit.getPluginManager().getPlugin("ViaVersion");

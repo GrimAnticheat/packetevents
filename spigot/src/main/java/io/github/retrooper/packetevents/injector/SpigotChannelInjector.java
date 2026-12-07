@@ -42,7 +42,6 @@ import org.jspecify.annotations.Nullable;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 @ApiStatus.Internal
@@ -51,7 +50,7 @@ public class SpigotChannelInjector implements ChannelInjector {
     public final Set<Channel> injectedConnectionChannels = new HashSet<>();
     public List<Object> networkManagers;
     private int connectionChannelsListIndex = -1;
-    private final AtomicBoolean preViaVersionActivated = new AtomicBoolean();
+    private volatile PreViaState clientRouting = PreViaState.NORMAL;
 
     public void updatePlayer(User user, Object player) {
         Object channel = user.getChannel();
@@ -226,29 +225,34 @@ public class SpigotChannelInjector implements ChannelInjector {
 
     @Override
     public void updateUser(Object channel, User user) {
-        PacketEventsEncoder encoder = getEncoder((Channel) channel);
-        if (encoder != null) {
-            encoder.user = user;
-        }
-
-        PacketEventsDecoder decoder = getDecoder((Channel) channel);
-        if (decoder != null) {
-            decoder.user = user;
+        ChannelPipeline pipeline = ((Channel) channel).pipeline();
+        for (Slot slot : Slot.values()) {
+            PacketEventsEncoder encoder = (PacketEventsEncoder) pipeline.get(slot.encoderName());
+            if (encoder != null) {
+                encoder.user = user;
+            }
+            PacketEventsDecoder decoder = (PacketEventsDecoder) pipeline.get(slot.decoderName());
+            if (decoder != null) {
+                decoder.user = user;
+            }
         }
     }
 
     @Override
     public void setPlayer(Object channel, Object player) {
-        PacketEventsEncoder encoder = getEncoder((Channel) channel);
-        if (encoder != null) {
-            encoder.player = (Player) player;
-        }
-
-        PacketEventsDecoder decoder = getDecoder((Channel) channel);
-        if (decoder != null) {
-            decoder.player = (Player) player;
-            decoder.user.getProfile().setName(((Player) player).getName());
-            decoder.user.getProfile().setUUID(((Player) player).getUniqueId());
+        ChannelPipeline pipeline = ((Channel) channel).pipeline();
+        Player bukkitPlayer = (Player) player;
+        for (Slot slot : Slot.values()) {
+            PacketEventsEncoder encoder = (PacketEventsEncoder) pipeline.get(slot.encoderName());
+            if (encoder != null) {
+                encoder.player = bukkitPlayer;
+            }
+            PacketEventsDecoder decoder = (PacketEventsDecoder) pipeline.get(slot.decoderName());
+            if (decoder != null) {
+                decoder.player = bukkitPlayer;
+                decoder.user.getProfile().setName(bukkitPlayer.getName());
+                decoder.user.getProfile().setUUID(bukkitPlayer.getUniqueId());
+            }
         }
     }
 
@@ -283,38 +287,47 @@ public class SpigotChannelInjector implements ChannelInjector {
     }
 
     public boolean isPreViaVersionActivated() {
-        return this.preViaVersionActivated.get();
+        return this.clientRouting == PreViaState.PRE_VIA;
     }
 
     public void activatePreViaVersion() {
-        if (!this.preViaVersionActivated.compareAndSet(false, true)) {
-            return;
-        }
-        this.injectNetworkManagers(channel -> {
-            User user = PacketEvents.getAPI().getProtocolManager().getUser(channel);
-            if (user == null) {
-                return;
-            }
-            // initialize client states
-            user.setClientDecoderState(user.getDecoderState());
-            user.setClientEncoderState(user.getEncoderState());
-            // pre-viaversion has just been activated, initialize pre-via
-            PacketHandlerRelocation.inject(channel, user, Slot.PRE_VIA, PreViaState.PRE_VIA);
-            PacketHandlerRelocation.inject(channel, user, Slot.NORMAL, PreViaState.NORMAL);
-        });
+        this.setClientRouting(PreViaState.PRE_VIA);
     }
 
     public void setPreViaFallback() {
+        this.setClientRouting(PreViaState.FALLBACK);
+    }
+
+    private synchronized void setClientRouting(PreViaState routing) {
+        if (this.clientRouting == routing) {
+            return;
+        }
+        this.clientRouting = routing;
         this.injectNetworkManagers(channel -> {
             User user = PacketEvents.getAPI().getProtocolManager().getUser(channel);
             if (user != null) {
-                // initialize client states
-                user.setClientDecoderState(user.getDecoderState());
-                user.setClientEncoderState(user.getEncoderState());
-                // ensure normal encoder/decoders know about pre-via state, otherwise packets may be duplicated
-                PacketHandlerRelocation.inject(channel, user, Slot.NORMAL, PreViaState.FALLBACK);
+                this.injectHandlers(channel, user);
             }
         });
+    }
+
+    public void injectHandlers(Channel channel, User user) {
+        PreViaState routing = this.clientRouting;
+        PacketEventsDecoder normal = this.getDecoder(channel);
+        boolean hasPreVia = channel.pipeline().get(Slot.PRE_VIA.decoderName()) != null;
+        if (normal != null && normal.preVia == PreViaState.NORMAL && !hasPreVia && routing != PreViaState.NORMAL) {
+            // A late first registration starts at the current protocol state.
+            user.setClientDecoderState(user.getDecoderState());
+            user.setClientEncoderState(user.getEncoderState());
+        }
+
+        if (routing == PreViaState.PRE_VIA) {
+            PacketHandlerRelocation.inject(channel, user, Slot.PRE_VIA, PreViaState.PRE_VIA);
+        } else {
+            PacketHandlerRelocation.remove(channel, Slot.PRE_VIA);
+        }
+        PacketHandlerRelocation.inject(channel, user, Slot.NORMAL,
+                routing == PreViaState.FALLBACK ? PreViaState.FALLBACK : PreViaState.NORMAL);
     }
 
     public enum PreViaState {

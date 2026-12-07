@@ -20,7 +20,6 @@ package com.github.retrooper.packetevents.event;
 
 import com.github.retrooper.packetevents.exception.PacketProcessException;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
-import com.github.retrooper.packetevents.netty.buffer.ByteBufHelper;
 import com.github.retrooper.packetevents.protocol.ConnectionState;
 import com.github.retrooper.packetevents.protocol.PacketSide;
 import com.github.retrooper.packetevents.protocol.packettype.PacketTypeCommon;
@@ -78,10 +77,12 @@ public class PacketSendEvent extends ProtocolPacketEvent {
         return tasksAfterSend != null && !tasksAfterSend.isEmpty();
     }
 
+    protected PacketSendEvent(PacketSendEvent original) {
+        super(original);
+    }
+
     @Override
     public PacketSendEvent clone() {
-        Object clonedBuffer = ByteBufHelper.retainedDuplicate(getByteBuf());
-        return new PacketSendEvent(getPacketId(), getPacketType(), getServerVersion(),
-                getChannel(), getUser(), getPlayer(), clonedBuffer);
+        return new PacketSendEvent(this);
     }
 }

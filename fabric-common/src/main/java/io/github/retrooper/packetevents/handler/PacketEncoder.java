@@ -18,14 +18,12 @@ import com.github.retrooper.packetevents.util.ExceptionUtil;
 import com.github.retrooper.packetevents.util.PacketEventsImplHelper;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDisconnect;
 import io.github.retrooper.packetevents.factory.fabric.FabricPacketEventsAPI;
-import io.github.retrooper.packetevents.util.viaversion.ViaVersionUtil;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import org.jetbrains.annotations.ApiStatus;
-import org.jetbrains.annotations.Nullable;
 
 @ApiStatus.Internal @ChannelHandler.Sharable
 public class PacketEncoder extends ChannelOutboundHandlerAdapter {
@@ -47,7 +45,6 @@ public class PacketEncoder extends ChannelOutboundHandlerAdapter {
     // Mapping-typed player: yarn ServerPlayerEntity on intermediary. ServerPlayer on official
     //  Concrete-only handling is delegated to AbstractFabricPlayerManager.
     public Object player;
-    private ChannelPromise promise;
     private final boolean preViaVersion;
 
     public PacketEncoder(PacketSide side, User user, boolean preViaVersion) {
@@ -63,30 +60,34 @@ public class PacketEncoder extends ChannelOutboundHandlerAdapter {
             return;
         }
 
-        // Handle promise management
-        ChannelPromise oldPromise = this.promise != null && !this.promise.isSuccess() ? this.promise : null;
         if (NETTY_4_1_0) {
             promise = promise.unvoid();
+        } else if (promise == ctx.voidPromise()) {
+            promise = ctx.newPromise();
         }
-        promise.addListener(p -> this.promise = oldPromise);
-        this.promise = promise;
-
-        handlePacket(ctx, in, promise);
+        try {
+            handlePacket(ctx, in, promise, !preViaVersion);
+            if (in.isReadable() && !preViaVersion && PacketEvents.getAPI().getSettings().isPreViaInjection()
+                    && ctx.pipeline().get("pre-" + PacketEvents.ENCODER_NAME) == null) {
+                handlePacket(ctx, in, promise, false);
+            }
+        } catch (Exception exception) {
+            in.release();
+            throw exception;
+        }
 
         if (in.isReadable()) {
             ctx.write(in, promise);
         } else {
             in.release();
-            promise.setSuccess();
+            promise.trySuccess();
         }
     }
 
-    private @Nullable ProtocolPacketEvent handlePacket(ChannelHandlerContext ctx, ByteBuf buffer, ChannelPromise promise) throws Exception {
-        if (!preViaVersion && PacketEvents.getAPI().getSettings().isPreViaInjection() && !ViaVersionUtil.isAvailable(user))
-            PacketEventsImplHelper.handlePacket(ctx.channel(), user, player, buffer, preViaVersion, this.side);
-
+    private void handlePacket(ChannelHandlerContext ctx, ByteBuf buffer, ChannelPromise promise,
+                              boolean autoProtocolTranslation) throws Exception {
         ProtocolPacketEvent protocolPacketEvent = PacketEventsImplHelper.handlePacket(
-                ctx.channel(), this.user, this.player, buffer, !preViaVersion, this.side
+                ctx.channel(), this.user, this.player, buffer, autoProtocolTranslation, this.side
         );
 
         if (protocolPacketEvent instanceof PacketSendEvent packetSendEvent && packetSendEvent.hasTasksAfterSend()) {
@@ -96,7 +97,6 @@ public class PacketEncoder extends ChannelOutboundHandlerAdapter {
                 }
             });
         }
-        return protocolPacketEvent;
     }
 
     @Override
