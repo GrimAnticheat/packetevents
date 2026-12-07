@@ -201,13 +201,38 @@ public class NBTCodec {
                 Object slicedBuffer = ByteBufHelper.readSlice(byteBuf, length);
                 try (DataInputStream stream = new DataInputStream(
                         new GZIPInputStream(new ByteBufInputStream(slicedBuffer)))) {
-                    return DefaultNBTSerializer.INSTANCE.deserializeTag(limiter, stream);
+                    return DefaultNBTSerializer.INSTANCE.deserializeTag(forCompressedInput(limiter), stream);
                 }
             }
             catch (IOException ex) {
                 throw new IllegalStateException(ex);
             }
         }
+    }
+
+    private static NBTLimiter forCompressedInput(NBTLimiter limiter) {
+        return new NBTLimiter() {
+            @Override
+            public void increment(int amount) {
+                limiter.increment(amount);
+            }
+
+            @Override
+            public void checkReadability(int length) {
+                // The 1.7 item length bounds the compressed slice. Decoded byte counts cannot be
+                // checked against it. The stream detects EOF and increment() enforces the NBT budget.
+            }
+
+            @Override
+            public void enterDepth() {
+                limiter.enterDepth();
+            }
+
+            @Override
+            public void exitDepth() {
+                limiter.exitDepth();
+            }
+        };
     }
 
     public static void writeNBTToBuffer(Object byteBuf, ServerVersion serverVersion, NBTCompound tag) {
