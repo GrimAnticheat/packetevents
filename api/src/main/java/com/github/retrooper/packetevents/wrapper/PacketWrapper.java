@@ -452,6 +452,7 @@ public class PacketWrapper<T extends PacketWrapper<T>> {
         if (size > maxSize) {
             throw new RuntimeException(size + " elements exceeded max size of: " + maxSize);
         }
+        this.checkElementCount(size);
 
         Map<K, V> map = new HashMap<>(size);
         for (int i = 0; i < size; i++) {
@@ -563,8 +564,8 @@ public class PacketWrapper<T extends PacketWrapper<T>> {
     public String readString(int maxLen) {
         int j = readVarInt();
         // TODO: Don't throw an exception if the string is too long (but still cut it off and probably kick the player)
-        if (j > maxLen * 4) {
-            throw new RuntimeException("The received encoded string buffer length is longer than maximum allowed (" + j + " > " + maxLen * 4 + ")");
+        if (j > (long) maxLen * 4) {
+            throw new RuntimeException("The received encoded string buffer length is longer than maximum allowed (" + j + " > " + (long) maxLen * 4 + ")");
         } else if (j < 0) {
             throw new RuntimeException("The received encoded string buffer length is less than zero! Weird string!");
         } else {
@@ -719,11 +720,16 @@ public class PacketWrapper<T extends PacketWrapper<T>> {
     public long readVarLong() {
         long value = 0;
         int size = 0;
-        int b;
-        while (((b = readByte()) & 0x80) == 0x80) {
-            value |= (long) (b & 0x7F) << (size++ * 7);
-        }
-        return value | ((long) (b & 0x7F) << (size * 7));
+        byte currentByte;
+        do {
+            currentByte = readByte();
+            value |= (long) (currentByte & 0x7F) << (size * 7);
+            size++;
+            if (size > 10) {
+                throw new RuntimeException("VarLong is too large. Must be smaller than 10 bytes.");
+            }
+        } while ((currentByte & 0x80) == 0x80);
+        return value;
     }
 
     public void writeVarLong(long l) {
@@ -767,8 +773,12 @@ public class PacketWrapper<T extends PacketWrapper<T>> {
 
     public byte[] readByteArray(int maxLength) {
         int len = readVarInt();
-        if (len > maxLength) {
-            throw new RuntimeException("The received byte array length is longer than maximum allowed (" + len + " > " + maxLength + ")");
+        if (len > maxLength || len < 0) {
+            throw new RuntimeException("The received byte array length is invalid (" + len + " > " + maxLength + " || " + len + " < 0)");
+        }
+        int readableBytes = ByteBufHelper.readableBytes(buffer);
+        if (len > readableBytes) {
+            throw new RuntimeException("The received byte array length is longer than the remaining data (" + len + " > " + readableBytes + ")");
         }
         return readBytes(len);
     }
@@ -1391,8 +1401,17 @@ public class PacketWrapper<T extends PacketWrapper<T>> {
         }
     }
 
+    private int checkElementCount(int count) {
+        int readableBytes = ByteBufHelper.readableBytes(this.buffer);
+        if (count > readableBytes) {
+            throw new IllegalStateException("Collection with size " + count
+                    + " is bigger than allowed " + readableBytes);
+        }
+        return count;
+    }
+
     public <K, C extends Collection<K>> C readCollection(IntFunction<C> function, Reader<K> reader) {
-        int size = this.readVarInt();
+        int size = this.checkElementCount(this.readVarInt());
         return readFixedCollection(function, reader, size);
     }
 
@@ -1401,7 +1420,7 @@ public class PacketWrapper<T extends PacketWrapper<T>> {
         if (size > maxSize) {
             throw new RuntimeException(size + " elements exceeded max size of: " + maxSize);
         }
-        return readFixedCollection(function, reader, size);
+        return readFixedCollection(function, reader, this.checkElementCount(size));
     }
 
     public  <K, C extends Collection<K>> C readFixedCollection(IntFunction<C> function, Reader<K> reader, int size) {
@@ -1451,7 +1470,7 @@ public class PacketWrapper<T extends PacketWrapper<T>> {
 
     @SuppressWarnings("unchecked") // not unchecked
     public <K> K[] readArray(Reader<K> reader, Class<K> clazz) {
-        int length = this.readVarInt();
+        int length = this.checkElementCount(this.readVarInt());
         K[] array = (K[]) Array.newInstance(clazz, length);
         for (int i = 0; i < length; i++) {
             array[i] = reader.apply(this);
