@@ -62,6 +62,7 @@ public abstract class ProtocolPacketEvent extends PacketEvent implements PlayerE
     private @Nullable List<Runnable> postTasks = null;
 
     private boolean cloned;
+    private boolean autoProtocolTranslation;
     private boolean needsReEncode = PacketEvents.getAPI().getSettings().reEncodeByDefault();
 
     public ProtocolPacketEvent(
@@ -69,12 +70,29 @@ public abstract class ProtocolPacketEvent extends PacketEvent implements PlayerE
             @UnknownNullability Object player, Object byteBuf,
             boolean autoProtocolTranslation
     ) throws PacketProcessException {
+        this(packetSide, channel, user, player, byteBuf, autoProtocolTranslation,
+                connectionState(packetSide, user, autoProtocolTranslation));
+    }
+
+    private static ConnectionState connectionState(PacketSide side, User user, boolean autoProtocolTranslation) {
+        boolean clientView = !autoProtocolTranslation && user.getClientVersion() != null;
+        if (side == PacketSide.CLIENT) {
+            return clientView ? user.getClientDecoderState() : user.getDecoderState();
+        }
+        return clientView ? user.getClientEncoderState() : user.getEncoderState();
+    }
+
+    protected ProtocolPacketEvent(
+            PacketSide packetSide, Object channel, User user,
+            @UnknownNullability Object player, Object byteBuf,
+            boolean autoProtocolTranslation, ConnectionState connectionState
+    ) throws PacketProcessException {
         this.channel = channel;
         this.user = user;
         this.player = player;
+        this.autoProtocolTranslation = autoProtocolTranslation;
 
-        boolean serverProtocolView = autoProtocolTranslation || user.getClientVersion() == null;
-        if (serverProtocolView) {
+        if (autoProtocolTranslation || user.getClientVersion() == null) {
             this.serverVersion = PacketEvents.getAPI().getServerManager().getVersion();
         } else {
             this.serverVersion = user.getClientVersion().toServerVersion();
@@ -92,18 +110,14 @@ public abstract class ProtocolPacketEvent extends PacketEvent implements PlayerE
         }
 
         ClientVersion version = serverVersion.toClientVersion();
-        if (packetSide == PacketSide.CLIENT) {
-            this.connectionState = serverProtocolView ? user.getPostViaDecoderState() : user.getPreViaDecoderState();
-        } else {
-            this.connectionState = serverProtocolView ? user.getPostViaEncoderState() : user.getPreViaEncoderState();
-        }
+        this.connectionState = connectionState;
         PacketTypeCommon packetType = PacketType.getById(packetSide, this.connectionState, version, this.packetID);
         if (packetType == null) {
             // mojang messed up and keeps sending disconnect packets in the wrong protocol state
             if (PacketType.getById(packetSide, ConnectionState.PLAY, version, packetID) == PacketType.Play.Server.DISCONNECT) {
                 throw new InvalidDisconnectPacketSend();
             }
-            throw new PacketProcessException("Failed to map the Packet ID " + packetID + " to a PacketType constant. Bound: " + packetSide.getOpposite() + ", Connection state: " + this.connectionState + ", Server version: " + serverVersion.getReleaseName());
+            throw new PacketProcessException("Failed to map the Packet ID " + packetID + " to a PacketType constant. Bound: " + packetSide.getOpposite() + ", Connection state: " + this.connectionState + ", Server version: " + serverVersion.getReleaseName() + ", PreVia: " + !autoProtocolTranslation);
         }
         this.packetType = packetType;
     }
@@ -211,6 +225,10 @@ public abstract class ProtocolPacketEvent extends PacketEvent implements PlayerE
 
     public PacketTypeCommon getPacketType() {
         return packetType;
+    }
+
+    public boolean isAutoProtocolTranslation() {
+        return autoProtocolTranslation;
     }
 
     @Deprecated

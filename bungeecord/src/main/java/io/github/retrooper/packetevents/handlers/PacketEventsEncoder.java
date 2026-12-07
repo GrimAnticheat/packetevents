@@ -53,7 +53,7 @@ public class PacketEventsEncoder extends ChannelOutboundHandlerAdapter {
         ChannelHandlerContext ctx = this.tryFixCompressorOrder(originalCtx, buffer);
         int firstReaderIndex = buffer.readerIndex();
         PacketSendEvent packetSendEvent = EventCreationUtil.createSendEvent(ctx.channel(), user, player,
-                buffer, false);
+                buffer, false, user.getEncoderState());
         int readerIndex = buffer.readerIndex();
         PacketEvents.getAPI().getEventManager().callEvent(packetSendEvent, () -> buffer.readerIndex(readerIndex));
         if (!packetSendEvent.isCancelled()) {

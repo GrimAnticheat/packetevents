@@ -39,14 +39,15 @@ import com.github.retrooper.packetevents.wrapper.login.server.WrapperLoginServer
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerJoinGame;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerRespawn;
 import org.jetbrains.annotations.ApiStatus;
+import org.jspecify.annotations.Nullable;
 
 @ApiStatus.Internal
 public class InternalPacketListener extends PacketListenerAbstract {
 
-    private final boolean preVia;
+    private final @Nullable ClientVersionInternalListener clientState;
 
     public InternalPacketListener() {
-        this(PacketListenerPriority.LOWEST, false);
+        this(PacketListenerPriority.LOWEST);
     }
 
     public InternalPacketListener(PacketListenerPriority priority) {
@@ -55,12 +56,12 @@ public class InternalPacketListener extends PacketListenerAbstract {
 
     public InternalPacketListener(PacketListenerPriority priority, boolean preVia) {
         super(priority);
-        this.preVia = preVia;
+        this.clientState = preVia ? new ClientVersionInternalListener() : null;
     }
 
     @Override
     public boolean isPreVia() {
-        return preVia;
+        return this.clientState != null;
     }
 
     protected void handlePlayEnter(ProtocolPacketEvent event) {
@@ -68,71 +69,47 @@ public class InternalPacketListener extends PacketListenerAbstract {
 
     @Override
     public void onPacketSend(PacketSendEvent event) {
+        if (this.clientState != null) {
+            this.clientState.onPacketSend(event);
+            return;
+        }
         User user = event.getUser();
         if (event.getPacketType() == PacketType.Login.Server.LOGIN_SUCCESS) {
-            // The post-Via listener owns shared state that must only be updated once per channel:
-            // user-profile mirroring, channel→UUID mapping, and (for the legacy non-config-aware
-            // path) the encoder transition. Skip these on the pre-Via pass to avoid double-writes.
-            if (!preVia) {
-                Object channel = event.getChannel();
-                //Process outgoing login success packet
-                WrapperLoginServerLoginSuccess loginSuccess = new WrapperLoginServerLoginSuccess(event);
-                UserProfile profile = loginSuccess.getUserProfile();
+            Object channel = event.getChannel();
+            //Process outgoing login success packet
+            WrapperLoginServerLoginSuccess loginSuccess = new WrapperLoginServerLoginSuccess(event);
+            UserProfile profile = loginSuccess.getUserProfile();
 
-                //Update user profile
-                user.getProfile().setUUID(profile.getUUID());
-                user.getProfile().setName(profile.getName());
-                //Texture properties are passed in login success on 1.19
-                user.getProfile().setTextureProperties(profile.getTextureProperties());
+            //Update user profile
+            user.getProfile().setUUID(profile.getUUID());
+            user.getProfile().setName(profile.getName());
+            //Texture properties are passed in login success on 1.19
+            user.getProfile().setTextureProperties(profile.getTextureProperties());
 
-                //Map username with channel
-                synchronized (channel) {
-                    PacketEvents.getAPI().getProtocolManager().setChannel(profile.getUUID(), channel);
-                }
-
-                if (PacketEvents.getAPI().getLogManager().isDebug()) {
-                    PacketEvents.getAPI().getLogManager().debug("Mapped player UUID with their channel " + profile.getUUID() + " " + channel);
-                }
+            //Map username with channel
+            synchronized (channel) {
+                PacketEvents.getAPI().getProtocolManager().setChannel(profile.getUUID(), channel);
             }
 
-            // Switch the user's connection state immediately so subsequent packets encode in the right
-            // protocol state. Pre-Via and post-Via may transition into different states when ViaVersion
-            // bridges a client whose protocol doesn't have the configuration phase to a server whose
-            // protocol does (or vice-versa), so handle the four cases independently.
-            if (event.getServerVersion().isNewerThanOrEquals(ServerVersion.V_1_20_2)) {
-                if (preVia) {
-                    user.setPreViaEncoderState(ConnectionState.CONFIGURATION);
-                } else {
-                    user.setPostViaEncoderState(ConnectionState.CONFIGURATION);
-                }
+            if (PacketEvents.getAPI().getLogManager().isDebug()) {
+                PacketEvents.getAPI().getLogManager().debug("Mapped player UUID with their channel " + profile.getUUID() + " " + channel);
+            }
+
+            // Switch the user's connection state to new state, but the variable event.getConnectionState() remains LOGIN
+            // We switch user state immediately to remain in sync with vanilla, allowing you to encode packets immediately
+            boolean proxy = PacketEvents.getAPI().getInjector().isProxy();
+            if (proxy ? event.getUser().getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_20_2)
+                    : event.getServerVersion().isNewerThanOrEquals(ServerVersion.V_1_20_2)) {
+                user.setPostViaEncoderState(ConnectionState.CONFIGURATION);
             } else {
-                if (preVia) {
-                    user.setPreViaEncoderState(ConnectionState.PLAY);
-                    user.setPreViaDecoderState(ConnectionState.PLAY);
-                } else {
-                    user.setPostViaEncoderState(ConnectionState.PLAY);
-                    user.setPostViaDecoderState(ConnectionState.PLAY);
-                }
-                if (!preVia) {
-                    this.handlePlayEnter(event);
-                }
+                user.setPostViaEncoderState(ConnectionState.PLAY);
+                user.setPostViaDecoderState(ConnectionState.PLAY);
+                this.handlePlayEnter(event);
             }
-        }
-
-        // The remaining handlers operate on the post-Via stream only — they read packet bodies in
-        // the server's protocol and update post-Via state. The pre-Via listener handles its own
-        // configuration transitions below.
-        if (preVia) {
-            if (event.getPacketType() == PacketType.Play.Server.CONFIGURATION_START) {
-                user.setPreViaEncoderState(ConnectionState.CONFIGURATION);
-            } else if (event.getPacketType() == PacketType.Configuration.Server.CONFIGURATION_END) {
-                user.setPreViaEncoderState(ConnectionState.PLAY);
-            }
-            return;
         }
 
         // The server sends dimension information in configuration phase, since 1.20.2
-        if (event.getPacketType() == PacketType.Configuration.Server.REGISTRY_DATA) {
+        else if (event.getPacketType() == PacketType.Configuration.Server.REGISTRY_DATA) {
             WrapperConfigServerRegistryData packet = new WrapperConfigServerRegistryData(event);
 
             if (packet.getElements() != null) { // 1.20.2 to 1.20.5
@@ -173,11 +150,12 @@ public class InternalPacketListener extends PacketListenerAbstract {
 
     @Override
     public void onPacketReceive(PacketReceiveEvent event) {
+        if (this.clientState != null) {
+            this.clientState.onPacketReceive(event);
+            return;
+        }
         User user = event.getUser();
         if (event.getPacketType() == PacketType.Handshaking.Client.HANDSHAKE) {
-            // Handshake arrives once per channel before any Via translation could exist; the post-Via
-            // listener is responsible for parsing the wrapper and seeding both directions.
-            if (preVia) return;
             WrapperHandshakingClientHandshake packet = new WrapperHandshakingClientHandshake(event);
             ClientVersion clientVersion = packet.getClientVersion();
             ConnectionState state = packet.getNextConnectionState();
@@ -191,23 +169,11 @@ public class InternalPacketListener extends PacketListenerAbstract {
             user.setClientVersion(clientVersion);
             user.setConnectionState(state);
         } else if (event.getPacketType() == PacketType.Login.Client.LOGIN_SUCCESS_ACK) {
-            if (preVia) {
-                user.setPreViaDecoderState(ConnectionState.CONFIGURATION);
-            } else {
-                user.setPostViaDecoderState(ConnectionState.CONFIGURATION);
-            }
+            user.setPostViaDecoderState(ConnectionState.CONFIGURATION);
         } else if (event.getPacketType() == PacketType.Play.Client.CONFIGURATION_ACK) {
-            if (preVia) {
-                user.setPreViaDecoderState(ConnectionState.CONFIGURATION);
-            } else {
-                user.setPostViaDecoderState(ConnectionState.CONFIGURATION);
-            }
+            user.setPostViaDecoderState(ConnectionState.CONFIGURATION);
         } else if (event.getPacketType() == PacketType.Configuration.Client.CONFIGURATION_END_ACK) {
-            if (preVia) {
-                user.setPreViaDecoderState(ConnectionState.PLAY);
-            } else {
-                user.setPostViaDecoderState(ConnectionState.PLAY);
-            }
+            user.setPostViaDecoderState(ConnectionState.PLAY);
         }
     }
 }

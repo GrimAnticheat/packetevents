@@ -26,46 +26,55 @@ import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.util.ExceptionUtil;
 import com.github.retrooper.packetevents.util.PacketEventsImplHelper;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDisconnect;
-import io.github.retrooper.packetevents.injector.connection.ServerConnectionInitializer;
+import io.github.retrooper.packetevents.injector.SpigotChannelInjector.PreViaState;
+import io.github.retrooper.packetevents.injector.connection.PacketHandlerRelocation;
 import io.github.retrooper.packetevents.util.SpigotReflectionUtil;
 import io.github.retrooper.packetevents.util.folia.FoliaScheduler;
-import io.github.retrooper.packetevents.util.viaversion.ViaVersionUtil;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.MessageToMessageDecoder;
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.util.List;
 
+@ApiStatus.Internal
 public class PacketEventsDecoder extends MessageToMessageDecoder<ByteBuf> {
+
     public User user;
     public Player player;
-    public boolean hasBeenRelocated;
-    public boolean preViaVersion;
+    public PreViaState preVia;
 
-    public PacketEventsDecoder(User user, boolean preViaVersion) {
+    public PacketEventsDecoder(User user, PreViaState preVia) {
         this.user = user;
-        this.preViaVersion = preViaVersion;
+        this.preVia = preVia;
     }
 
     public PacketEventsDecoder(PacketEventsDecoder decoder) {
-        user = decoder.user;
-        player = decoder.player;
-        hasBeenRelocated = decoder.hasBeenRelocated;
-        preViaVersion = decoder.preViaVersion;
+        this.user = decoder.user;
+        this.player = decoder.player;
+        this.preVia = decoder.preVia;
     }
 
     public void read(ChannelHandlerContext ctx, ByteBuf input, List<Object> out) throws Exception {
         try {
-            // We still call preVia listeners if ViaVersion is not available
-            if (!preViaVersion && PacketEvents.getAPI().getSettings().isPreViaInjection() && !ViaVersionUtil.isAvailable()) {
-                PacketEventsImplHelper.handleServerBoundPacket(ctx.channel(), user, player, input, preViaVersion);
+            // Without ViaVersion we still need to call previa listeners from the normal handler
+            if (this.preVia == PreViaState.FALLBACK) {
+                PacketEventsImplHelper.handleServerBoundPacket(ctx.channel(), this.user, this.player, input,
+                        false, this.user.getClientDecoderState(), true);
             }
 
-            PacketEventsImplHelper.handleServerBoundPacket(ctx.channel(), user, player, input, !preViaVersion);
-            out.add(ByteBufHelper.retain(input));
+            ConnectionState connectionState = this.preVia == PreViaState.PRE_VIA
+                    ? this.user.getClientDecoderState() : this.user.getDecoderState();
+            PacketEventsImplHelper.handleServerBoundPacket(ctx.channel(), this.user, this.player, input,
+                    this.preVia != PreViaState.PRE_VIA, connectionState, this.preVia == PreViaState.PRE_VIA);
+
+            // don't forward canceled packets
+            if (input.isReadable()) {
+                out.add(ByteBufHelper.retain(input));
+            }
         } catch (Throwable e) {
             // We must be sure all the exceptions caused by our handlers are PacketProcessExceptions
             // In the case we have thrown an exception that is not a PacketProcessException, let's wrap it in order to
@@ -94,22 +103,18 @@ public class PacketEventsDecoder extends MessageToMessageDecoder<ByteBuf> {
         }
 
         boolean debug = PacketEvents.getAPI().getSettings().isDebugEnabled() || SpigotReflectionUtil.isMinecraftServerInstanceDebugging();
-        ConnectionState decoderState = user == null ? null
-                : (preViaVersion ? user.getPreViaDecoderState() : user.getPostViaDecoderState());
         // We log exceptions only if the server is in debug mode or the player is fully connected to the server.
-        if (debug || (user != null && decoderState != ConnectionState.HANDSHAKING)) {
+        if (debug || (user != null && user.getDecoderState() != ConnectionState.HANDSHAKING)) {
             if (PacketEvents.getAPI().getSettings().isFullStackTraceEnabled()) {
-                String state = decoderState != null ? decoderState.name() : "null";
+                String state = user != null ? user.getDecoderState().name() : "null";
                 String clientVersion = user != null ? user.getClientVersion().getReleaseName() : "null";
                 String username = user != null && user.getProfile().getName() != null ? user.getProfile().getName() : player != null ? player.getName() : "null";
 
-                PacketEvents.getAPI().getLogManager().warn("An error occurred while processing a packet from "
-                        + user.getProfile().getName() +
+                PacketEvents.getAPI().getLogManager().warn("An error occurred while processing a packet from " + username +
                         " (state: " + state +
                         ", clientVersion: " + clientVersion +
                         ", serverVersion: " + PacketEvents.getAPI().getServerManager().getVersion().getReleaseName() +
-                        ", preVia: " + preViaVersion +
-                        ")", cause);
+                        ", preVia: " + this.preVia + ")", cause);
             } else {
                 PacketEvents.getAPI().getLogManager().warn(cause.getMessage());
             }
@@ -128,26 +133,21 @@ public class PacketEventsDecoder extends MessageToMessageDecoder<ByteBuf> {
                 FoliaScheduler.getEntityScheduler().runDelayed(player, (Plugin) PacketEvents.getAPI().getPlugin(), (o) -> player.kickPlayer("Invalid packet"), null, 1);
             }
 
-            if (user != null && user.getProfile().getName() != null) {
-                PacketEvents.getAPI().getLogManager().warn("Disconnected " + user.getProfile().getName() + " due to an invalid packet!");
-            }
+            String username = this.user != null && this.user.getProfile().getName() != null
+                    ? this.user.getProfile().getName() : (this.player != null ? this.player.getName() : "null");
+            PacketEvents.getAPI().getLogManager().warn("Disconnected " + username + " due to an invalid packet!");
         }
     }
 
     @Override
     public void userEventTriggered(final ChannelHandlerContext ctx, final Object event) throws Exception {
-        if (PacketEventsEncoder.COMPRESSION_ENABLED_EVENT == null || event != PacketEventsEncoder.COMPRESSION_ENABLED_EVENT) {
+        if (PacketHandlerRelocation.COMPRESSION_ENABLED_EVENT == null || event != PacketHandlerRelocation.COMPRESSION_ENABLED_EVENT) {
             super.userEventTriggered(ctx, event);
             return;
         }
 
-        // Via changes the order of handlers in this event, so we must respond to Via changing their stuff
-        if (!preViaVersion) {
-            // 1.20.4 has a bug where userEventTriggered is called twice, so Via relocates twice uselessly and we must do so
-            ServerConnectionInitializer.relocateHandlers(ctx.channel(), user, false, true);
-            if (PacketEvents.getAPI().getSettings().isPreViaInjection() && ViaVersionUtil.isAvailable())
-                ServerConnectionInitializer.relocateHandlers(ctx.channel(), user, true, true);
-        }
+        PacketHandlerRelocation.handleCompressionEnabledEvent(
+                ctx.channel(), this.user, PacketHandlerRelocation.slotOf(this.preVia));
         super.userEventTriggered(ctx, event);
     }
 

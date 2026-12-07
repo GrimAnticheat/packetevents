@@ -2,6 +2,7 @@ package io.github.retrooper.packetevents.manager;
 
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.PacketEventsAPI;
+import com.github.retrooper.packetevents.event.PacketListenerPriority;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.event.ProtocolPacketEvent;
@@ -31,64 +32,44 @@ import java.util.UUID;
 public class InternalBukkitPacketListener extends com.github.retrooper.packetevents.manager.InternalPacketListener {
 
     public InternalBukkitPacketListener() {
-        super();
     }
 
-    public InternalBukkitPacketListener(com.github.retrooper.packetevents.event.PacketListenerPriority priority, boolean preVia) {
+    public InternalBukkitPacketListener(PacketListenerPriority priority, boolean preVia) {
         super(priority, preVia);
     }
 
     private @Nullable PacketEventsEncoder getEncoder(ProtocolPacketEvent event) {
         SpigotChannelInjector injector = (SpigotChannelInjector) PacketEvents.getAPI().getInjector();
-        Channel channel = (Channel) event.getUser().getChannel();
-        if (!isPreVia()) {
-            return injector.getEncoder(channel);
-        }
-        return (PacketEventsEncoder) channel.pipeline().get("pre-" + PacketEvents.ENCODER_NAME);
+        return injector.getEncoder((Channel) event.getUser().getChannel());
     }
 
     @Override
     protected void handlePlayEnter(ProtocolPacketEvent event) {
         PacketEventsEncoder encoder = this.getEncoder(event);
         if (encoder != null) {
-            encoder.handledCompression = true; // stop handling compression
+            encoder.compressionHandled = true; // stop handling compression
         }
     }
 
     @Override
     public void onPacketSend(PacketSendEvent event) {
         super.onPacketSend(event);
-
-        if (event.getPacketType() == PacketType.Login.Server.SET_COMPRESSION) {
-            handleSetCompression(event);
-            return;
-        }
-
-        // The remaining Bukkit bookkeeping belongs to the post-Via pass.
         if (isPreVia()) return;
 
+        // process after generic internal listener has processed this packet
         if (event.getPacketType() == PacketType.Login.Server.LOGIN_SUCCESS) {
             WrapperLoginServerLoginSuccess packet = new WrapperLoginServerLoginSuccess(event);
             this.tryUpdatePlayerReference(event, event.getUser(), packet.getUserProfile().getUUID());
         } else if (event.getPacketType() == PacketType.Play.Server.JOIN_GAME) {
             // try to update player reference again
             this.tryUpdatePlayerReference(event, event.getUser(), event.getUser().getUUID());
-        }
-    }
-
-    private void handleSetCompression(PacketSendEvent event) {
-        if (isPreVia() && !PacketEvents.getAPI().getSettings().isPreViaInjection()) {
-            return;
-        }
-
-        WrapperLoginServerSetCompression packet = new WrapperLoginServerSetCompression(event);
-        if (packet.getThreshold() <= 0) {
-            return;
-        }
-
-        PacketEventsEncoder encoder = this.getEncoder(event);
-        if (encoder != null) {
-            encoder.handleCompression = true;
+        } else if (event.getPacketType() == PacketType.Login.Server.SET_COMPRESSION) {
+            WrapperLoginServerSetCompression packet = new WrapperLoginServerSetCompression(event);
+            if (packet.getThreshold() > 0) {
+                // start handling compression relocation (both normal and client-versioned handlers)
+                SpigotChannelInjector injector = (SpigotChannelInjector) PacketEvents.getAPI().getInjector();
+                injector.setCompressionEnabled((Channel) event.getUser().getChannel());
+            }
         }
     }
 
@@ -112,11 +93,11 @@ public class InternalBukkitPacketListener extends com.github.retrooper.packeteve
 
     @Override
     public void onPacketReceive(PacketReceiveEvent event) {
+        if (isPreVia()) {
+            super.onPacketReceive(event);
+            return;
+        }
         if (event.getPacketType() == PacketType.Handshaking.Client.HANDSHAKE) {
-            // Only the post-Via listener owns handshake processing; pre-Via fires after Via has
-            // already chosen the translated protocol version and would clobber that choice.
-            if (isPreVia()) return;
-
             User user = event.getUser();
             WrapperHandshakingClientHandshake packet = new WrapperHandshakingClientHandshake(event);
             ClientVersion clientVersion = packet.getClientVersion();
