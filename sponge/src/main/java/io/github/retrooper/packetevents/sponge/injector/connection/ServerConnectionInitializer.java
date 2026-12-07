@@ -85,6 +85,11 @@ public class ServerConnectionInitializer {
 
     public static void destroyHandlers(Object ch) {
         Channel channel = (Channel) ch;
+        for (String name : new String[]{"pre-" + PacketEvents.DECODER_NAME, "pre-" + PacketEvents.ENCODER_NAME}) {
+            if (channel.pipeline().get(name) != null) {
+                channel.pipeline().remove(name);
+            }
+        }
         if (channel.pipeline().get(PacketEvents.DECODER_NAME) != null) {
             channel.pipeline().remove(PacketEvents.DECODER_NAME);
         } else {

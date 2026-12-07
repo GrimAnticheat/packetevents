@@ -3,7 +3,6 @@ package com.github.retrooper.packetevents.event.simple;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.exception.PacketProcessException;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
-import com.github.retrooper.packetevents.netty.buffer.ByteBufHelper;
 import com.github.retrooper.packetevents.protocol.ConnectionState;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.packettype.PacketTypeCommon;
@@ -38,11 +37,13 @@ public class PacketHandshakeSendEvent extends PacketSendEvent {
         super(packetId, packetType, serverVersion, channel, user, player, byteBuf);
     }
 
+    private PacketHandshakeSendEvent(PacketHandshakeSendEvent original) {
+        super(original);
+    }
+
     @Override
     public PacketHandshakeSendEvent clone() {
-        Object clonedBuffer = ByteBufHelper.retainedDuplicate(getByteBuf());
-        return new PacketHandshakeSendEvent(getPacketId(), getPacketType(), getServerVersion(),
-                getChannel(), getUser(), getPlayer(), clonedBuffer);
+        return new PacketHandshakeSendEvent(this);
     }
 
     public PacketType.Handshaking.Client getPacketType() {

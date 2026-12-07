@@ -25,12 +25,15 @@ import com.github.retrooper.packetevents.protocol.player.User;
 import io.github.retrooper.packetevents.handler.PacketDecoder;
 import io.github.retrooper.packetevents.handler.PacketEncoder;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelPipeline;
 import net.fabricmc.api.EnvType;
 
 import static com.github.retrooper.packetevents.PacketEvents.DECODER_NAME;
 import static com.github.retrooper.packetevents.PacketEvents.ENCODER_NAME;
 
 public class FabricChannelInjector implements ChannelInjector {
+
+    private static final String[] HANDLER_PREFIXES = {"", "pre-"};
 
     private final PacketSide packetSide;
     private final PacketEventsAPI<?> packetEventsAPI;
@@ -58,30 +61,46 @@ public class FabricChannelInjector implements ChannelInjector {
         if (ch == null) return false;
         Channel channel = (Channel) ch;
         PacketEncoder encoder = (PacketEncoder) channel.pipeline().get(ENCODER_NAME);
-        if (encoder.player != null) return true;
+        if (encoder != null && encoder.player != null) return true;
 
         PacketDecoder decoder = (PacketDecoder) channel.pipeline().get(DECODER_NAME);
-        return decoder.player != null;
+        return decoder != null && decoder.player != null;
     }
 
     @Override
     public void updateUser(Object channel, User user) {
-        if (!packetEventsAPI.getProtocolManager().hasChannel(channel)) {
-            return; // this channel isn't injected by packetevents
+        if (channel == null || packetEventsAPI.getProtocolManager().getUser(channel) == null) {
+            return;
         }
-        Channel ch = (Channel) channel;
-        ((PacketDecoder) ch.pipeline().get(DECODER_NAME)).user = user;
-        ((PacketEncoder) ch.pipeline().get(ENCODER_NAME)).user = user;
+        ChannelPipeline pipeline = ((Channel) channel).pipeline();
+        for (String prefix : HANDLER_PREFIXES) {
+            PacketEncoder encoder = (PacketEncoder) pipeline.get(prefix + ENCODER_NAME);
+            if (encoder != null) {
+                encoder.user = user;
+            }
+            PacketDecoder decoder = (PacketDecoder) pipeline.get(prefix + DECODER_NAME);
+            if (decoder != null) {
+                decoder.user = user;
+            }
+        }
     }
 
     @Override
     public void setPlayer(Object channel, Object player) {
-        if (!packetEventsAPI.getProtocolManager().hasChannel(channel)) {
-            return; // this channel isn't injected by packetevents
+        if (channel == null || packetEventsAPI.getProtocolManager().getUser(channel) == null) {
+            return;
         }
-        Channel ch = (Channel) channel;
-        ((PacketDecoder) ch.pipeline().get(DECODER_NAME)).player = player;
-        ((PacketEncoder) ch.pipeline().get(ENCODER_NAME)).player = player;
+        ChannelPipeline pipeline = ((Channel) channel).pipeline();
+        for (String prefix : HANDLER_PREFIXES) {
+            PacketEncoder encoder = (PacketEncoder) pipeline.get(prefix + ENCODER_NAME);
+            if (encoder != null) {
+                encoder.player = player;
+            }
+            PacketDecoder decoder = (PacketDecoder) pipeline.get(prefix + DECODER_NAME);
+            if (decoder != null) {
+                decoder.player = player;
+            }
+        }
     }
 
     @Override

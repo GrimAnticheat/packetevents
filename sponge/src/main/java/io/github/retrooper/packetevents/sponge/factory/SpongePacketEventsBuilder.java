@@ -21,6 +21,7 @@ package io.github.retrooper.packetevents.sponge.factory;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.PacketEventsAPI;
 import com.github.retrooper.packetevents.injector.ChannelInjector;
+import com.github.retrooper.packetevents.manager.ClientVersionInternalListener;
 import com.github.retrooper.packetevents.manager.player.PlayerManager;
 import com.github.retrooper.packetevents.manager.protocol.ProtocolManager;
 import com.github.retrooper.packetevents.manager.server.ServerManager;
@@ -120,6 +121,9 @@ public class SpongePacketEventsBuilder {
             @Override
             protected void registerInternalListener() {
                 this.getEventManager().registerListener(new InternalSpongePacketListener());
+                if (this.getSettings().isPreViaInjection()) {
+                    this.getEventManager().registerListener(new ClientVersionInternalListener());
+                }
             }
 
             @Override

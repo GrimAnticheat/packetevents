@@ -23,7 +23,6 @@ import com.github.retrooper.packetevents.protocol.PacketSide;
 import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.util.PacketEventsImplHelper;
 import io.github.retrooper.packetevents.util.FabricInjectionUtil;
-import io.github.retrooper.packetevents.util.viaversion.ViaVersionUtil;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -53,8 +52,8 @@ public class PacketDecoder extends MessageToMessageDecoder<ByteBuf> {
             return;
         }
         // We still call preVia listeners if ViaVersion is not available
-        if (!preViaVersion && PacketEvents.getAPI().getSettings().isPreViaInjection() && !ViaVersionUtil.isAvailable(user)) {
-            PacketEventsImplHelper.handleServerBoundPacket(ctx.channel(), user, player, msg, false);
+        if (!preViaVersion && PacketEvents.getAPI().getSettings().isPreViaInjection() && ctx.pipeline().get("pre-" + PacketEvents.DECODER_NAME) == null) {
+            PacketEventsImplHelper.handlePacket(ctx.channel(), user, player, msg, false, this.side);
         }
         PacketEventsImplHelper.handlePacket(ctx.channel(), this.user, this.player,
                 msg, !preViaVersion, this.side);

@@ -20,7 +20,6 @@ package io.github.retrooper.packetevents.sponge.injector.handlers;
 
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.exception.PacketProcessException;
-import com.github.retrooper.packetevents.netty.buffer.ByteBufHelper;
 import com.github.retrooper.packetevents.protocol.ConnectionState;
 import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.util.ExceptionUtil;
@@ -68,7 +67,9 @@ public class PacketEventsDecoder extends MessageToMessageDecoder<ByteBuf> {
         }
 
         PacketEventsImplHelper.handleServerBoundPacket(ctx.channel(), user, resolvedPlayer, input, !preViaVersion);
-        out.add(ByteBufHelper.retain(input));
+        if (input.isReadable()) {
+            out.add(input.retain());
+        }
     }
 
     @Override

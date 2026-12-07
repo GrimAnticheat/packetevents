@@ -54,6 +54,14 @@ public class BukkitEventManager extends EventManager {
             this.clientListeners.registerListener(new ClientVersionInternalListener());
         }
 
+        this.refreshClientRouting();
+    }
+
+    synchronized void refreshClientRouting() {
+        ViaVersionUtil.checkIfViaIsPresent();
+        if (this.clientListeners.isEmpty()) {
+            return;
+        }
         SpigotChannelInjector injector = (SpigotChannelInjector) PacketEvents.getAPI().getInjector();
         if (ViaVersionUtil.isAvailable()) {
             injector.activatePreViaVersion();

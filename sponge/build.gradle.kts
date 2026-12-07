@@ -79,6 +79,10 @@ tasks {
         dependsOn(generateAdventureVersionClass)
     }
 
+    test {
+        useJUnitPlatform()
+    }
+
     withType<JavaCompile> {
         options.release = 21
     }
@@ -86,6 +90,12 @@ tasks {
 
 
 dependencies {
+    testImplementation(testlibs.bundles.junit)
+    testImplementation(testlibs.mockito)
+    testImplementation(libs.netty)
+    testImplementation(project(":api"))
+    testImplementation("org.spongepowered:spongeapi:$spongeVersion")
+
     compileOnly(libs.netty)
     shadow(libs.adventure.nbt) {
         isTransitive = false

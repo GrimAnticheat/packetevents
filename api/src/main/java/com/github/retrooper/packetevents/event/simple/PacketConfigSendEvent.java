@@ -21,7 +21,6 @@ package com.github.retrooper.packetevents.event.simple;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.exception.PacketProcessException;
 import com.github.retrooper.packetevents.manager.server.ServerVersion;
-import com.github.retrooper.packetevents.netty.buffer.ByteBufHelper;
 import com.github.retrooper.packetevents.protocol.ConnectionState;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.packettype.PacketTypeCommon;
@@ -56,11 +55,13 @@ public class PacketConfigSendEvent extends PacketSendEvent {
         super(packetId, packetType, serverVersion, channel, user, player, byteBuf);
     }
 
+    private PacketConfigSendEvent(PacketConfigSendEvent original) {
+        super(original);
+    }
+
     @Override
     public PacketConfigSendEvent clone() {
-        Object clonedBuffer = ByteBufHelper.retainedDuplicate(getByteBuf());
-        return new PacketConfigSendEvent(getPacketId(), getPacketType(), getServerVersion(),
-                getChannel(), getUser(), getPlayer(), clonedBuffer);
+        return new PacketConfigSendEvent(this);
     }
 
     public PacketType.Configuration.Server getPacketType() {
