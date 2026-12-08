@@ -45,13 +45,19 @@ tasks {
     }
 
     register<Delete>("clean") {
+        description = "Clean the build history"
         dependsOn(*taskSubModules("clean"))
         delete(rootProject.layout.buildDirectory)
     }
 
     register("printVersion") {
-        println("Project Version: " + project.version)
-        println("Artifact Version: " + project.ext["artifactVersion"])
+        description = "Echo project version"
+        val ver = project.version
+        val artifactVer = project.ext["artifactVersion"]
+        doLast {
+            println("Project Version: $ver")
+            println("Artifact Version: $artifactVer")
+        }
     }
 
     defaultTasks("build")

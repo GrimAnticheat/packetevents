@@ -45,6 +45,9 @@ public class FabricInjectionUtil {
 
         fabricPacketEventsAPI.getProtocolManager().setUser(channel, user);
 
+        channel.closeFuture().addListener((ChannelFutureListener) future ->
+            PacketEventsImplHelper.handleDisconnection(user.getChannel(), user.getUUID()));
+
         UserConnectEvent connectEvent = new UserConnectEvent(user);
         fabricPacketEventsAPI.getEventManager().callEvent(connectEvent);
         if (connectEvent.isCancelled()) {
@@ -60,8 +63,6 @@ public class FabricInjectionUtil {
             channel.pipeline().addBefore(VIA_DECODER_NAME, "pre-" + PacketEvents.DECODER_NAME, new PacketDecoder(pipelineSide, user, true));
             channel.pipeline().addBefore(VIA_ENCODER_NAME, "pre-" + PacketEvents.ENCODER_NAME, new PacketEncoder(pipelineSide, user, true));
         }
-        channel.closeFuture().addListener((ChannelFutureListener) future ->
-            PacketEventsImplHelper.handleDisconnection(user.getChannel(), user.getUUID()));
     }
 
     // Shared method to remove handlers if they exist

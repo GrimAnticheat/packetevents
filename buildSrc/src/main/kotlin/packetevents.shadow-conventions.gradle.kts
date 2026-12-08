@@ -7,7 +7,7 @@ plugins {
     com.gradleup.shadow
 }
 
-val compileShadowOnly: Configuration by configurations.creating {
+val compileShadowOnly: Configuration = configurations.create("compileShadowOnly") {
     configurations.compileOnly.get().extendsFrom(this)
 }
 
@@ -69,7 +69,7 @@ tasks {
         dependsOn(shadowJar)
     }
 
-    if (project.properties.contains("no-adv")) {
+    if (providers.gradleProperty("no-adv").isPresent) {
         assemble {
             dependsOn("shadowNoAdventure")
         }

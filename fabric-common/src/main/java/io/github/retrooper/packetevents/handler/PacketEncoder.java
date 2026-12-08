@@ -71,9 +71,9 @@ public class PacketEncoder extends ChannelOutboundHandlerAdapter {
                     && ctx.pipeline().get("pre-" + PacketEvents.ENCODER_NAME) == null) {
                 handlePacket(ctx, in, promise, false);
             }
-        } catch (Exception exception) {
+        } catch (Throwable throwable) {
             in.release();
-            throw exception;
+            throw throwable;
         }
 
         if (in.isReadable()) {

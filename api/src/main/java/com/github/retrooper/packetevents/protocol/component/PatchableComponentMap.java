@@ -112,7 +112,7 @@ public class PatchableComponentMap implements IComponentMap {
         int absentCount = wrapper.readVarInt();
         int totalCount = presentCount + absentCount;
         if (presentCount == 0 && absentCount == 0) {
-            return new PatchableComponentMap(base);
+            return new PatchableComponentMap(base, wrapper.getRegistryHolder());
         }
 
         if (presentCount < 0 || absentCount < 0) {

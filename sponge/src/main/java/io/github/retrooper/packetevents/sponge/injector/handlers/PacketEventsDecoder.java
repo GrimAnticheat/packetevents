@@ -61,12 +61,20 @@ public class PacketEventsDecoder extends MessageToMessageDecoder<ByteBuf> {
     public void read(ChannelHandlerContext ctx, ByteBuf input, List<Object> out) throws Exception {
         Object resolvedPlayer = player == null ? null : Sponge.server().player(player).orElse(null);
 
-        // We still call preVia listeners if ViaVersion is not available
-        if (!preViaVersion && PacketEvents.getAPI().getSettings().isPreViaInjection() && !ViaVersionUtil.isAvailable()) {
-            PacketEventsImplHelper.handleServerBoundPacket(ctx.channel(), user, resolvedPlayer, input, preViaVersion);
-        }
+        try {
+            // We still call preVia listeners if ViaVersion is not available
+            if (!preViaVersion && PacketEvents.getAPI().getSettings().isPreViaInjection() && !ViaVersionUtil.isAvailable()) {
+                PacketEventsImplHelper.handleServerBoundPacket(ctx.channel(), user, resolvedPlayer, input, preViaVersion);
+            }
 
-        PacketEventsImplHelper.handleServerBoundPacket(ctx.channel(), user, resolvedPlayer, input, !preViaVersion);
+            PacketEventsImplHelper.handleServerBoundPacket(ctx.channel(), user, resolvedPlayer, input, !preViaVersion);
+        } catch (Throwable throwable) {
+            if (ExceptionUtil.isException(throwable, PacketProcessException.class)) {
+                throw throwable;
+            } else {
+                throw new PacketProcessException(throwable);
+            }
+        }
         if (input.isReadable()) {
             out.add(input.retain());
         }
