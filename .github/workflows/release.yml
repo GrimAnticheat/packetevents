@@ -8,7 +8,7 @@ permissions:
 jobs:
   release:
     name: Publish Release
-    runs-on: ubuntu-24.04
+    runs-on: ix
 
     steps:
       - name: Checkout code
