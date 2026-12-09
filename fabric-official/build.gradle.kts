@@ -26,6 +26,7 @@ dependencies {
 
     include(project(":fabric-official:mc261"))
     include(project(":fabric-official:mc263"))
+    include(project(":fabric-official:mc264"))
 
     minecraft("com.mojang:minecraft:$minecraft_version")
 }
