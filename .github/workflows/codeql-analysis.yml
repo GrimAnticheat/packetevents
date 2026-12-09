@@ -23,7 +23,8 @@ on:
 jobs:
   analyze:
     name: Analyze
-    runs-on: ix
+    # The ix pool accepts jobs from this repository. External fork PRs use an isolated hosted runner.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'ix' }}
 
     strategy:
       fail-fast: false
