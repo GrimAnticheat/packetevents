@@ -236,8 +236,7 @@ public final class PacketHandlerRelocation {
             return false;
         }
 
-        if (slot == Slot.PRE_VIA && handlers.contains(VIA_COMPRESSION_OPTIONS_NAME)
-                && !isBefore(handlers, VIA_COMPRESSION_OPTIONS_NAME, encoderName)) {
+        if (slot == Slot.PRE_VIA && isBehindViaCompressionOptions(handlers, slot)) {
             return false;
         }
 
@@ -250,11 +249,14 @@ public final class PacketHandlerRelocation {
      * which hands our encoder the server's packets after Via has framed and compressed them.
      */
     public static boolean isBehindViaCompressionOptions(ChannelPipeline pipeline, Slot slot) {
-        if (slot != Slot.PRE_VIA) {
-            return false;
-        }
-        List<String> handlers = pipeline.names();
+        return slot == Slot.PRE_VIA && isBehindViaCompressionOptions(pipeline.names(), slot);
+    }
+
+    private static boolean isBehindViaCompressionOptions(List<String> handlers, Slot slot) {
+        // Only while Via's handler sits between its encoder and ours. Once Paper's compression event has run, Via
+        // moves its encoder right after compress, past the handler, which by then just passes packets on
         return handlers.contains(VIA_COMPRESSION_OPTIONS_NAME)
+                && isBefore(handlers, VIA_COMPRESSION_OPTIONS_NAME, targetEncoderName(handlers, slot))
                 && isBefore(handlers, slot.encoderName(), VIA_COMPRESSION_OPTIONS_NAME);
     }
 
