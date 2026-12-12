@@ -54,6 +54,9 @@ public final class PacketHandlerRelocation {
     private static final String ENCODER_NAME = "encoder";
     private static final String INBOUND_CONFIG_NAME = "inbound_config";
     private static final String OUTBOUND_CONFIG_NAME = "outbound_config";
+    // ViaVersion 5.13+ adds this right in front of its encoder while a 26.4+ client logs into an older server,
+    // and frames the server's packets in the compressed format until the client has applied the option
+    private static final String VIA_COMPRESSION_OPTIONS_NAME = "via-compression-options";
 
     public static final @Nullable Object COMPRESSION_ENABLED_EVENT = findCompressionEnabledEvent();
 
@@ -233,8 +236,26 @@ public final class PacketHandlerRelocation {
             return false;
         }
 
+        if (slot == Slot.PRE_VIA && handlers.contains(VIA_COMPRESSION_OPTIONS_NAME)
+                && !isBefore(handlers, VIA_COMPRESSION_OPTIONS_NAME, encoderName)) {
+            return false;
+        }
+
         return (!handlers.contains(DECOMPRESS_NAME) || isBefore(handlers, DECOMPRESS_NAME, decoderName))
                 && (!handlers.contains(COMPRESS_NAME) || isBefore(handlers, COMPRESS_NAME, encoderName));
+    }
+
+    /**
+     * Whether ViaVersion's compression options handler sits between our client-versioned encoder and Via's encoder,
+     * which hands our encoder the server's packets after Via has framed and compressed them.
+     */
+    public static boolean isBehindViaCompressionOptions(ChannelPipeline pipeline, Slot slot) {
+        if (slot != Slot.PRE_VIA) {
+            return false;
+        }
+        List<String> handlers = pipeline.names();
+        return handlers.contains(VIA_COMPRESSION_OPTIONS_NAME)
+                && isBefore(handlers, slot.encoderName(), VIA_COMPRESSION_OPTIONS_NAME);
     }
 
     private static String targetDecoderName(List<String> handlers, Slot slot) {
