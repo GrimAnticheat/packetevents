@@ -46,7 +46,7 @@ public class PacketHandshakeSendEvent extends PacketSendEvent {
         return new PacketHandshakeSendEvent(this);
     }
 
-    public PacketType.Handshaking.Client getPacketType() {
-        return (PacketType.Handshaking.Client) super.getPacketType();
+    public PacketType.Handshaking.Server getPacketType() {
+        return (PacketType.Handshaking.Server) super.getPacketType();
     }
 }
