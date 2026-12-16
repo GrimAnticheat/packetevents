@@ -21,6 +21,7 @@ package com.github.retrooper.packetevents.test;
 import com.github.retrooper.packetevents.protocol.component.ComponentTypes;
 import com.github.retrooper.packetevents.protocol.component.PatchableComponentMap;
 import com.github.retrooper.packetevents.protocol.component.StaticComponentMap;
+import com.github.retrooper.packetevents.protocol.item.type.ItemType;
 import com.github.retrooper.packetevents.protocol.item.type.ItemTypes;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.test.base.BaseDummyAPITest;
@@ -65,5 +66,23 @@ public class ItemBaseComponentTest extends BaseDummyAPITest {
         StaticComponentMap base = ItemTypes.STONE.getComponents(ClientVersion.V_1_20_5);
         PatchableComponentMap patchable = new PatchableComponentMap(base);
         assertSame(base.getDelegate(), patchable.getBase());
+    }
+
+    @Test
+    @DisplayName("Versions without dedicated component files inherit prior base components")
+    public void testInheritedBaseComponentsFor26_4_1() {
+        StaticComponentMap sword264 = ItemTypes.DIAMOND_SWORD.getComponents(ClientVersion.V_26_4);
+        StaticComponentMap sword2641 = ItemTypes.DIAMOND_SWORD.getComponents(ClientVersion.V_26_4_1);
+        assertEquals(1, sword2641.get(ComponentTypes.MAX_STACK_SIZE));
+        assertEquals(1561, sword2641.get(ComponentTypes.MAX_DAMAGE));
+        assertSame(sword264, sword2641);
+
+        for (ItemType itemType : ItemTypes.values()) {
+            assertSame(
+                    itemType.getComponents(ClientVersion.V_26_4),
+                    itemType.getComponents(ClientVersion.V_26_4_1),
+                    () -> "Expected 26.4.1 to inherit 26.4 base components for " + itemType.getName()
+            );
+        }
     }
 }
