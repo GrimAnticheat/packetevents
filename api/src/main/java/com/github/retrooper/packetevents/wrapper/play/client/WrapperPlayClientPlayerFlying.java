@@ -27,11 +27,14 @@ import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.wrapper.PacketWrapper;
 
 public class WrapperPlayClientPlayerFlying extends PacketWrapper<WrapperPlayClientPlayerFlying> {
+    @SuppressWarnings("PointlessBitwiseExpression")
+    private static final byte ON_GROUND_FLAG = 1 << 0;
+    private static final byte HORIZONTAL_COLLISION_FLAG = 1 << 1;
     private boolean positionChanged;
     private boolean rotationChanged;
     private Location location;
-    private boolean onGround;
-    private boolean horizontalCollision;
+    private byte flags;
+    private boolean rawFlags;
 
     public WrapperPlayClientPlayerFlying(PacketReceiveEvent event) {
         super(event, false);
@@ -52,8 +55,8 @@ public class WrapperPlayClientPlayerFlying extends PacketWrapper<WrapperPlayClie
                         : PacketType.Play.Client.PLAYER_FLYING));
         this.positionChanged = positionChanged;
         this.rotationChanged = rotationChanged;
-        this.onGround = onGround;
-        this.horizontalCollision = horizontalCollision;
+        this.flags = (byte) ((onGround ? ON_GROUND_FLAG : 0) | (horizontalCollision ? HORIZONTAL_COLLISION_FLAG : 0));
+        this.rawFlags = false;
         this.location = location;
     }
 
@@ -84,14 +87,8 @@ public class WrapperPlayClientPlayerFlying extends PacketWrapper<WrapperPlayClie
             pitch = readFloat();
         }
         location = new Location(position, yaw, pitch);
-        if (this.serverVersion.isNewerThanOrEquals(ServerVersion.V_1_21_2)) {
-            byte flags = this.readByte();
-            this.onGround = (flags & 0b01) == 0b01;
-            this.horizontalCollision = (flags & 0b10) == 0b10;
-        } else {
-            this.onGround = this.readBoolean();
-            this.horizontalCollision = false;
-        }
+        this.flags = this.readByte();
+        this.rawFlags = true;
     }
 
     @Override
@@ -109,10 +106,10 @@ public class WrapperPlayClientPlayerFlying extends PacketWrapper<WrapperPlayClie
             writeFloat(location.getYaw());
             writeFloat(location.getPitch());
         }
-        if (this.serverVersion.isNewerThanOrEquals(ServerVersion.V_1_21_2)) {
-            this.writeByte((this.onGround ? 0b01 : 0b00) | (this.horizontalCollision ? 0b10 : 0b00));
+        if (this.rawFlags || this.serverVersion.isNewerThanOrEquals(ServerVersion.V_1_21_2)) {
+            writeByte(this.flags);
         } else {
-            this.writeBoolean(this.onGround);
+            writeBoolean(getFlag(ON_GROUND_FLAG));
         }
     }
 
@@ -121,8 +118,8 @@ public class WrapperPlayClientPlayerFlying extends PacketWrapper<WrapperPlayClie
         positionChanged = wrapper.positionChanged;
         rotationChanged = wrapper.rotationChanged;
         location = wrapper.location;
-        onGround = wrapper.onGround;
-        horizontalCollision = wrapper.horizontalCollision;
+        flags = wrapper.flags;
+        rawFlags = wrapper.rawFlags;
     }
 
     public Location getLocation() {
@@ -150,18 +147,52 @@ public class WrapperPlayClientPlayerFlying extends PacketWrapper<WrapperPlayClie
     }
 
     public boolean isOnGround() {
-        return onGround;
+        if (!this.rawFlags || this.serverVersion.isNewerThanOrEquals(ServerVersion.V_1_21_2)) {
+            return getFlag(ON_GROUND_FLAG);
+        } else {
+            return flags != 0;
+        }
     }
 
     public void setOnGround(boolean onGround) {
-        this.onGround = onGround;
+        if (!this.rawFlags || this.serverVersion.isNewerThanOrEquals(ServerVersion.V_1_21_2)) {
+            setFlag(ON_GROUND_FLAG, onGround);
+        } else {
+            flags = (byte) (onGround ? 1 : 0);
+        }
     }
 
     public boolean isHorizontalCollision() {
-        return this.horizontalCollision;
+        return this.serverVersion.isNewerThanOrEquals(ServerVersion.V_1_21_2) && getFlag(HORIZONTAL_COLLISION_FLAG);
     }
 
     public void setHorizontalCollision(boolean horizontalCollision) {
-        this.horizontalCollision = horizontalCollision;
+        if (!this.rawFlags || this.serverVersion.isNewerThanOrEquals(ServerVersion.V_1_21_2)) {
+            setFlag(HORIZONTAL_COLLISION_FLAG, horizontalCollision);
+        }
+    }
+
+    public byte getFlags() {
+        if (!this.rawFlags && this.serverVersion.isOlderThan(ServerVersion.V_1_21_2)) {
+            return getFlag(ON_GROUND_FLAG) ? ON_GROUND_FLAG : 0;
+        }
+        return flags;
+    }
+
+    public void setFlags(byte flags) {
+        this.flags = flags;
+        this.rawFlags = true;
+    }
+
+    private boolean getFlag(byte mask) {
+        return (this.flags & mask) == mask;
+    }
+
+    private void setFlag(byte mask, boolean value) {
+        if (value) {
+            this.flags |= mask;
+        } else {
+            this.flags &= (byte) ~mask;
+        }
     }
 }

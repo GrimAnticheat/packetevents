@@ -201,7 +201,7 @@ public class NBTCodec {
                 Object slicedBuffer = ByteBufHelper.readSlice(byteBuf, length);
                 try (DataInputStream stream = new DataInputStream(
                         new GZIPInputStream(new ByteBufInputStream(slicedBuffer)))) {
-                    return DefaultNBTSerializer.INSTANCE.deserializeTag(forCompressedInput(limiter), stream);
+                    return DefaultNBTSerializer.INSTANCE.deserializeTag(forCompressedStream(limiter), stream);
                 }
             }
             catch (IOException ex) {
@@ -210,17 +210,17 @@ public class NBTCodec {
         }
     }
 
-    private static NBTLimiter forCompressedInput(NBTLimiter limiter) {
+    private static NBTLimiter forCompressedStream(NBTLimiter limiter) {
         return new NBTLimiter() {
             @Override
-            public void increment(int amount) {
-                limiter.increment(amount);
+            public void checkReadability(int length) {
+                // The packet buffer cannot report how many decompressed bytes remain.
+                // DataInput reports truncation when reading the stream.
             }
 
             @Override
-            public void checkReadability(int length) {
-                // The 1.7 item length bounds the compressed slice. Decoded byte counts cannot be
-                // checked against it. The stream detects EOF and increment() enforces the NBT budget.
+            public void increment(int amount) {
+                limiter.increment(amount);
             }
 
             @Override
