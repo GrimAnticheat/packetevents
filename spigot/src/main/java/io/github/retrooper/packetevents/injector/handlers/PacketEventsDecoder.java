@@ -22,12 +22,15 @@ import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.exception.PacketProcessException;
 import com.github.retrooper.packetevents.netty.buffer.ByteBufHelper;
 import com.github.retrooper.packetevents.protocol.ConnectionState;
+import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.util.ExceptionUtil;
 import com.github.retrooper.packetevents.util.PacketEventsImplHelper;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDisconnect;
 import io.github.retrooper.packetevents.injector.SpigotChannelInjector.PreViaState;
 import io.github.retrooper.packetevents.injector.connection.PacketHandlerRelocation;
+import io.github.retrooper.packetevents.injector.connection.ViaBackwardsLoginFraming;
 import io.github.retrooper.packetevents.util.SpigotReflectionUtil;
 import io.github.retrooper.packetevents.util.folia.FoliaScheduler;
 import io.netty.buffer.ByteBuf;
@@ -60,6 +63,9 @@ public class PacketEventsDecoder extends MessageToMessageDecoder<ByteBuf> {
 
     public void read(ChannelHandlerContext ctx, ByteBuf input, List<Object> out) throws Exception {
         try {
+            if (this.passViaBackwardsFramedAcknowledgement(ctx, input, out)) {
+                return;
+            }
             // Without ViaVersion we still need to call previa listeners from the normal handler
             if (this.preVia == PreViaState.FALLBACK) {
                 PacketEventsImplHelper.handleServerBoundPacket(ctx.channel(), this.user, this.player, input,
@@ -85,6 +91,24 @@ public class PacketEventsDecoder extends MessageToMessageDecoder<ByteBuf> {
                 throw new PacketProcessException(e);
             }
         }
+    }
+
+    // The client compresses its Login Acknowledged as soon as it got Set Compression, which can be before a 26.4+
+    // server's own compression is up. ViaBackwards then reads it from the compressed format itself, the uncompressed
+    // length landing where the packet id would be. Move the client side on the same way and pass it to Via as it is
+    private boolean passViaBackwardsFramedAcknowledgement(ChannelHandlerContext ctx, ByteBuf input, List<Object> out) {
+        if (this.preVia != PreViaState.PRE_VIA
+                || this.user.getClientDecoderState() != ConnectionState.LOGIN
+                || this.user.getClientVersion().isOlderThan(ClientVersion.V_1_20_2)
+                || PacketHandlerRelocation.isDecompressionEnabled(ctx.pipeline())
+                || !ViaBackwardsLoginFraming.bridgesLateCompression(this.user)
+                || !ViaBackwardsLoginFraming.isFramedEmptyPacket(input,
+                PacketType.Login.Client.LOGIN_SUCCESS_ACK.getId(this.user.getClientVersion()))) {
+            return false;
+        }
+        this.user.setClientDecoderState(ConnectionState.CONFIGURATION);
+        out.add(ByteBufHelper.retain(input));
+        return true;
     }
 
     @Override
