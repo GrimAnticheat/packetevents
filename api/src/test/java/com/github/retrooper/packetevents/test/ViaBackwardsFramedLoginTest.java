@@ -82,10 +82,51 @@ class ViaBackwardsFramedLoginTest extends BaseDummyAPITest {
     void framedAcknowledgementMovesTheClientDecoderToConfiguration() throws Exception {
         withPreViaChannel(ClientVersion.V_1_21_11, channel -> {
             User user = ProtocolManager.USERS.get(channel.pipeline());
+            writeFramedLogin(channel);
             byte[] framed = {0, (byte) PacketType.Login.Client.LOGIN_SUCCESS_ACK.getId(ClientVersion.V_1_21_11)};
             assertTrue(channel.writeInbound(Unpooled.wrappedBuffer(framed)));
             assertSameBytes(framed, channel.readInbound());
             assertEquals(ConnectionState.CONFIGURATION, user.getClientDecoderState());
+        });
+    }
+
+    @Test
+    void deflatedAcknowledgementToo() throws Exception {
+        // a threshold of 0 or 1 has the client deflate even the one byte acknowledgement
+        withPreViaChannel(ClientVersion.V_1_21_11, channel -> {
+            User user = ProtocolManager.USERS.get(channel.pipeline());
+            writeFramedLogin(channel);
+            byte[] framed = deflateWithLength(new byte[]{(byte) PacketType.Login.Client.LOGIN_SUCCESS_ACK.getId(ClientVersion.V_1_21_11)});
+            assertTrue(channel.writeInbound(Unpooled.wrappedBuffer(framed)));
+            assertSameBytes(framed, channel.readInbound());
+            assertEquals(ConnectionState.CONFIGURATION, user.getClientDecoderState());
+        });
+    }
+
+    @Test
+    void loginPluginResponseWithCompressionOffIsNotAnAcknowledgement() throws Exception {
+        // message 120, success, and a payload that happens to be a zlib stream of the acknowledgement's id. With
+        // compression off nothing is framed, so it is a plain Login Plugin Response
+        withPreViaChannel(ClientVersion.V_1_21_11, channel -> {
+            User user = ProtocolManager.USERS.get(channel.pipeline());
+            byte[] response = {0x02, 0x78, 0x01, 0x63, 0x06, 0x00, 0x00, 0x04, 0x00, 0x04};
+            assertTrue(channel.writeInbound(Unpooled.wrappedBuffer(response)));
+            assertSameBytes(response, channel.readInbound());
+            assertEquals(ConnectionState.LOGIN, user.getClientDecoderState());
+        });
+    }
+
+    @Test
+    void lengthOfTwoIsNotAnAcknowledgement() throws Exception {
+        // the same bytes framed: an uncompressed length of 2 that inflates to the one byte id. ViaBackwards doesn't
+        // take that as the acknowledgement, so neither do we
+        withPreViaChannel(ClientVersion.V_1_21_11, channel -> {
+            User user = ProtocolManager.USERS.get(channel.pipeline());
+            writeFramedLogin(channel);
+            byte[] framed = {0x02, 0x78, 0x01, 0x63, 0x06, 0x00, 0x00, 0x04, 0x00, 0x04};
+            assertTrue(channel.writeInbound(Unpooled.wrappedBuffer(framed)));
+            assertSameBytes(framed, channel.readInbound());
+            assertEquals(ConnectionState.LOGIN, user.getClientDecoderState());
         });
     }
 
@@ -131,6 +172,28 @@ class ViaBackwardsFramedLoginTest extends BaseDummyAPITest {
         ByteBufHelper.writeVarInt(setCompression, THRESHOLD);
         assertTrue(channel.writeOutbound(setCompression));
         release(channel.readOutbound());
+    }
+
+    // Set Compression and then Login Finished in the compressed format, the way ViaBackwards sends them
+    private static void writeFramedLogin(EmbeddedChannel channel) {
+        writeSetCompression(channel, ClientVersion.V_1_21_11);
+        assertTrue(channel.writeOutbound(Unpooled.wrappedBuffer(frame(loginFinished(ClientVersion.V_1_21_11, 0), false))));
+        release(channel.readOutbound());
+    }
+
+    // An uncompressed length and the packet deflated, what the client sends for anything at or over the threshold
+    private static byte[] deflateWithLength(byte[] packet) {
+        ByteBuf framed = Unpooled.buffer();
+        ByteBufHelper.writeVarInt(framed, packet.length);
+        Deflater deflater = new Deflater();
+        deflater.setInput(packet);
+        deflater.finish();
+        byte[] chunk = new byte[64];
+        while (!deflater.finished()) {
+            framed.writeBytes(chunk, 0, deflater.deflate(chunk));
+        }
+        deflater.end();
+        return ByteBufUtil.getBytes(framed);
     }
 
     private static byte[] loginFinished(ClientVersion version, int propertyLength) {

@@ -36,6 +36,7 @@ import io.github.retrooper.packetevents.util.SpigotReflectionUtil;
 import io.github.retrooper.packetevents.util.folia.FoliaScheduler;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
@@ -323,6 +324,11 @@ public class PacketEventsEncoder extends ChannelOutboundHandlerAdapter {
         this.viaBackwardsFramedLogin = false;
         if (version.isNewerThanOrEquals(ClientVersion.V_1_20_2)) {
             this.user.setClientEncoderState(ConnectionState.CONFIGURATION);
+            // ViaBackwards reads the client's Login Acknowledged from that format next, the pre-via decoder has to too
+            ChannelHandler decoder = ctx.pipeline().get(PacketHandlerRelocation.Slot.PRE_VIA.decoderName());
+            if (decoder instanceof PacketEventsDecoder) {
+                ((PacketEventsDecoder) decoder).viaBackwardsFramedAcknowledgement = true;
+            }
         } else {
             this.user.setClientEncoderState(ConnectionState.PLAY);
             this.user.setClientDecoderState(ConnectionState.PLAY);

@@ -56,10 +56,30 @@ public final class ViaBackwardsLoginFraming {
         return packet == null ? -1 : readVarInt(packet);
     }
 
-    // Whether the buffer is a compressed format frame holding only this packet id, which is all Login Acknowledged is
+    // Whether the buffer is a compressed format frame holding only this packet id, which is all Login Acknowledged is.
+    // Read the way ViaBackwards reads it: an uncompressed length of 0 and the id as it is, or 1 and the id deflated
     public static boolean isFramedEmptyPacket(ByteBuf buffer, int packetId) {
-        byte[] packet = unframe(buffer, 2);
-        return packet != null && packet.length == 1 && (packet[0] & 0xFF) == packetId;
+        ByteBuf frame = buffer.duplicate();
+        int dataLength = readVarInt(frame);
+        if (dataLength == 0) {
+            return frame.readableBytes() == 1 && (frame.readByte() & 0xFF) == packetId;
+        }
+        if (dataLength != 1 || !frame.isReadable()) {
+            return false;
+        }
+
+        byte[] compressed = new byte[frame.readableBytes()];
+        frame.readBytes(compressed);
+        Inflater inflater = new Inflater();
+        try {
+            inflater.setInput(compressed);
+            byte[] packet = new byte[1];
+            return inflater.inflate(packet) == 1 && (packet[0] & 0xFF) == packetId;
+        } catch (DataFormatException e) {
+            return false;
+        } finally {
+            inflater.end();
+        }
     }
 
     // Up to limit bytes of the packet in a compressed format frame: the uncompressed length first, 0 when the rest
