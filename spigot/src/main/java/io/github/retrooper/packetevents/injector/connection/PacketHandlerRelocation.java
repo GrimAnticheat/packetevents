@@ -124,6 +124,8 @@ public final class PacketHandlerRelocation {
                 PacketEventsDecoder normalDecoder = (PacketEventsDecoder) pipeline.get(Slot.NORMAL.decoderName());
                 if (normalDecoder != null) {
                     decoder.player = normalDecoder.player;
+                    decoder.relocateOnCompression = normalDecoder.relocateOnCompression;
+                    decoder.compressionHandled = normalDecoder.compressionHandled;
                 }
             } else {
                 encoder = new PacketEventsEncoder(user, state);
@@ -175,6 +177,23 @@ public final class PacketHandlerRelocation {
         return pipeline.get(DECOMPRESS_NAME) != null;
     }
 
+    /**
+     * Whether the server's decompressor sits behind our decoder, which then reads packets in the compressed format.
+     */
+    public static boolean isInFrontOfDecompressor(ChannelPipeline pipeline, Slot slot) {
+        List<String> handlers = pipeline.names();
+        return handlers.contains(DECOMPRESS_NAME) && isBefore(handlers, slot.decoderName(), DECOMPRESS_NAME);
+    }
+
+    /**
+     * Whether relocating our decoder puts it behind the server's decompressor. Not the case for the client-versioned one
+     * while Via's decoder, which it goes in front of, is itself still in front of the decompressor.
+     */
+    public static boolean canMoveBehindDecompressor(ChannelPipeline pipeline, Slot slot) {
+        List<String> handlers = pipeline.names();
+        return isBefore(handlers, DECOMPRESS_NAME, targetDecoderName(handlers, slot));
+    }
+
     public static void handleCompressionEnabledEvent(Channel channel, User user, Slot slot) {
         if (slot != Slot.NORMAL) {
             return;
@@ -220,6 +239,30 @@ public final class PacketHandlerRelocation {
             buffer.clear().writeBytes(compressed);
             compressed.release();
         }
+    }
+
+    /**
+     * @return a new buffer with the packet in the compressed format, as the server's decompressor reads it
+     */
+    public static ByteBuf compress(ChannelHandlerContext ctx, ByteBuf packet) throws InvocationTargetException {
+        ByteBuf compressed = ctx.alloc().buffer();
+        boolean success = false;
+        try {
+            CustomPipelineUtil.callEncode(ctx.pipeline().get(COMPRESS_NAME), ctx, packet, compressed);
+            success = true;
+            return compressed;
+        } finally {
+            if (!success) {
+                compressed.release();
+            }
+        }
+    }
+
+    /**
+     * @return a new buffer with the packet out of the compressed format
+     */
+    public static ByteBuf decompress(ChannelHandlerContext ctx, ByteBuf compressed) throws InvocationTargetException {
+        return (ByteBuf) CustomPipelineUtil.callDecode(ctx.pipeline().get(DECOMPRESS_NAME), ctx, compressed).get(0);
     }
 
     public static void decompressBuffer(ChannelHandlerContext ctx, ByteBuf buffer) throws InvocationTargetException {

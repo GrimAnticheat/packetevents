@@ -35,11 +35,13 @@ import io.github.retrooper.packetevents.util.folia.FoliaScheduler;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.MessageToMessageDecoder;
+import io.netty.util.ReferenceCountUtil;
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.ApiStatus;
 
+import java.util.ArrayList;
 import java.util.List;
 
 @ApiStatus.Internal
@@ -52,6 +54,9 @@ public class PacketEventsDecoder extends MessageToMessageDecoder<ByteBuf> {
     // in that format before the server can read it
     public boolean viaBackwardsFramedAcknowledgement;
 
+    public boolean relocateOnCompression;
+    public boolean compressionHandled = PacketHandlerRelocation.COMPRESSION_ENABLED_EVENT != null;
+
     public PacketEventsDecoder(User user, PreViaState preVia) {
         this.user = user;
         this.preVia = preVia;
@@ -62,6 +67,8 @@ public class PacketEventsDecoder extends MessageToMessageDecoder<ByteBuf> {
         this.player = decoder.player;
         this.preVia = decoder.preVia;
         this.viaBackwardsFramedAcknowledgement = decoder.viaBackwardsFramedAcknowledgement;
+        this.relocateOnCompression = decoder.relocateOnCompression;
+        this.compressionHandled = decoder.compressionHandled;
     }
 
     public void read(ChannelHandlerContext ctx, ByteBuf input, List<Object> out) throws Exception {
@@ -122,8 +129,60 @@ public class PacketEventsDecoder extends MessageToMessageDecoder<ByteBuf> {
 
     @Override
     public void decode(ChannelHandlerContext ctx, ByteBuf buffer, List<Object> out) throws Exception {
-        if (buffer.isReadable()) {
-            read(ctx, buffer, out);
+        if (!buffer.isReadable()) {
+            return;
+        }
+        if (this.isInFrontOfDecompressor(ctx)) {
+            this.readInFrontOfDecompressor(ctx, buffer, out);
+            return;
+        }
+        read(ctx, buffer, out);
+    }
+
+    // Servers without Paper's compression event add their decompressor once Set Compression is written. ViaVersion 5.13+
+    // holds that back until a 26.4+ client acknowledged the compression options, so it goes in while a packet is being
+    // read, and the client's next one gets to us in the compressed format unless the server wrote something in between,
+    // which is when the encoders relocate
+    private boolean isInFrontOfDecompressor(ChannelHandlerContext ctx) {
+        if (this.compressionHandled || !this.relocateOnCompression
+                || !PacketHandlerRelocation.isDecompressionEnabled(ctx.pipeline())) {
+            return false;
+        }
+        boolean inFront = PacketHandlerRelocation.isInFrontOfDecompressor(
+                ctx.pipeline(), PacketHandlerRelocation.slotOf(this.preVia));
+        this.compressionHandled = !inFront;
+        return inFront;
+    }
+
+    private void readInFrontOfDecompressor(ChannelHandlerContext ctx, ByteBuf buffer, List<Object> out) throws Exception {
+        PacketHandlerRelocation.Slot slot = PacketHandlerRelocation.slotOf(this.preVia);
+        if (PacketHandlerRelocation.canMoveBehindDecompressor(ctx.pipeline(), slot)) {
+            // this packet gets to us again from there
+            this.compressionHandled = true;
+            PacketHandlerRelocation.inject(ctx.channel(), this.user, slot);
+            out.add(ByteBufHelper.retain(buffer));
+            return;
+        }
+
+        ByteBuf packet = PacketHandlerRelocation.decompress(ctx, buffer);
+        List<Object> passedOn = new ArrayList<>(1);
+        try {
+            this.read(ctx, packet, passedOn);
+            if (passedOn.isEmpty()) {
+                return;
+            }
+            if (ctx.isRemoved()) {
+                // a listener sent something, which had the encoders relocate all of us, and Via, in the meantime
+                ctx.pipeline().context(slot.decoderName()).fireChannelRead(ByteBufHelper.retain(packet));
+                return;
+            }
+            // Via moves its handlers when it reads this packet, which it expects in the compressed format, and passes it
+            // on from the decompressor. Our server-versioned pair only sees it from behind that
+            PacketHandlerRelocation.inject(ctx.channel(), this.user, PacketHandlerRelocation.Slot.NORMAL);
+            out.add(PacketHandlerRelocation.compress(ctx, packet));
+        } finally {
+            passedOn.forEach(ReferenceCountUtil::release);
+            packet.release();
         }
     }
 
